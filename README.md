@@ -32,6 +32,7 @@ at the end of its run, including its own copy of the inputs above.
 | [`Claude-Fable-5.2/`](Claude-Fable-5.2/) | Claude Fable 5.2 | 2026-11-10 |
 | [`Crouton-Alpha/`](Crouton-Alpha/) | Crouton Alpha (OpenRouter stealth preview, early version of Meta Muse Ember) | 2026-11-07 |
 | [`Hy4-flash/`](Hy4-flash/) | Tencent Hy4-flash | 2026-11-26 |
+| [`Inkling-2-Mini/`](Inkling-2-Mini/) | Thinking Machines Inkling 2 Mini | 2026-12-09 |
 
 Build outputs, caches, IDE state and harness configuration are left out (see
 [`.gitignore`](.gitignore)); a `.gitignore` written by a model applies to its
