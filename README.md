@@ -34,6 +34,7 @@ at the end of its run, including its own copy of the inputs above.
 | [`Hy4-flash/`](Hy4-flash/) | Tencent Hy4-flash | 2026-11-26 |
 | [`Inkling-2-Mini/`](Inkling-2-Mini/) | Thinking Machines Inkling 2 Mini | 2026-12-09 |
 | [`GPT-6.2-Astra/`](GPT-6.2-Astra/) | GPT-6.2 Astra | 2026-11-18 |
+| [`GPT-6.2-Sol/`](GPT-6.2-Sol/) | GPT-6.2 Sol | 2026-11-18 |
 
 Build outputs, caches, IDE state and harness configuration are left out (see
 [`.gitignore`](.gitignore)); a `.gitignore` written by a model applies to its

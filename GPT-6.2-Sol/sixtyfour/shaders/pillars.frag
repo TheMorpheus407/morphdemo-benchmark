@@ -1,0 +1,45 @@
+in vec3 vLocal, vWorld;
+flat in vec3 vNormal, vStone;
+out vec4 fragColor;
+
+void main() {
+    float dawn = sunrise();
+    float birth = emerging();
+    vec3 n = vNormal;
+    vec3 p = vWorld;
+    float seed = vStone.x;
+    vec3 sun = normalize(vec3(-.65,.65,-.7));
+    vec3 fill = normalize(vec3(.47,.63,.70));
+    float key = max(0.0,dot(n,sun));
+    float bounce = max(0.0,dot(n,fill));
+    float rim = pow(1.0-abs(dot(n, normalize(uCamera-p))),3.0);
+    vec3 remaining = abs(vLocal) * (1.0-abs(n));
+    float corner = max(remaining.x, max(remaining.y,remaining.z));
+    float bevel = smoothstep(.91,.997,corner);
+    float cap = smoothstep(.90,.997,abs(vLocal.y)) * (1.0-abs(n.y));
+    vec2 grainP = vec2(p.x+p.z*.71,p.y);
+    float grain = noise(grainP*vec2(23.0,1.8));
+    float stratum = noise(grainP*vec2(4.0,14.0)) * .19 + grain * .27 + .68;
+    float s = abs(fract(p.y*2.9 + .16*noise(grainP*3.0))-.5);
+    float seams = 1.0-smoothstep(.038,.038+fwidth(s),s);
+    float occlusion = .29 + .71*smoothstep(-.03,1.75,p.y);
+    vec3 base = mix(vec3(.064,.029,.035),vec3(.019,.097,.132),birth);
+    base = mix(base,vec3(.075,.044,.035),dawn);
+    vec3 color = base * (.38 + .8*key + .35*bounce + .30*rim) * stratum * occlusion;
+    color += gold() * dawn * (.052*key + .02*bounce) * occlusion;
+    color *= 1.0 - .39 * seams * (1.0 - abs(n.y));
+    float distanceFromCenter = length(p.xz*vec2(.77,1.04));
+    float wave = exp(-1.4*abs(distanceFromCenter-(3.0+fract(uTime*.5)*24.0))) * bar();
+    float heightWave = exp(-1.2*abs(p.y-(.3 + fract(uTime*.5)*11.5))) * bar();
+    float mineral = (.26 + .74*pow(seed,4.0)) * (.34 + .66*beat());
+    float ripple = exp(-1.6*abs(distanceFromCenter-(2.0+fract(uTime*2.0)*19.0)));
+    float ray = (wave*.72*birth*(1.0-vStone.z) + heightWave*.73*vStone.z) * (bevel+.12);
+    ray += birth * (1.0-vStone.z) * ripple * (.03 + .27*seams + .36*abs(n.y)) * (.44+.56*beat());
+    color += energy() * (bevel * (.048 + .18*mineral) + cap * .071 + ray) * occlusion;
+    color += energy() * (.15 + .16*beat()) * n.y*n.y * pow(seed,7.0) * (.4 + .6*birth);
+    float inlay = (1.0-smoothstep(.05,.10,abs(vLocal.x+.65))) * abs(n.z);
+    float wall = smoothstep(3.2,5.4,vStone.y) * smoothstep(.38,.62,p.y);
+    float light = (.11 + .69*heightWave + .24*beat()) * (1.0-.50*seams);
+    color += gold() * inlay * wall * light * dawn * (.81 + .19*seed);
+    fragColor = vec4(aerial(color,p),1);
+}
