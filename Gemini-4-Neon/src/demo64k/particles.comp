@@ -1,0 +1,222 @@
+#version 450 core
+layout(local_size_x = 256) in;
+
+struct Particle {
+    vec4 posLife;  // xyz = world pos, w = life/energy
+    vec4 velSeed;  // xyz = velocity,  w = seed
+    vec4 colSize;  // rgb = color,     a = point size
+};
+
+layout(std430, binding = 0) buffer Particles {
+    Particle P[];
+};
+
+uniform vec4 uTime;  // x=t, y=dt, z=initFlag, w=beat
+uniform vec4 uSync1; // x=kick, y=snare, z=bass, w=arp
+uniform vec4 uSync2; // x=pad, y=lead, z=noise, w=energy
+
+// Fast 3D hash
+vec3 hash31(float p) {
+    vec3 p3 = fract(vec3(p) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xxy + p3.yzz) * p3.zyx);
+}
+
+// Smooth analytical 3D divergence-free curl-like turbulence field
+vec3 curlField(vec3 p, float t) {
+    vec3 s1 = sin(p.yzx * 0.65 + vec3(t * 0.9, -t * 0.7, t * 0.5));
+    vec3 c1 = cos(p.zxy * 0.85 - vec3(t * 0.6, t * 0.8, -t * 0.4));
+    vec3 s2 = sin(p.xyz * 1.45 + vec3(-t * 1.1, t * 1.3, t * 0.7));
+    return cross(s1, c1) + 0.45 * s2;
+}
+
+// Packed 20 segments of "MORPH" so 100k+ particles can physically swarm onto the letters!
+const int M_SEG[20] = int[](
+    0x0006, 0x0613, 0x1326, 0x2620,
+    0x3135, 0x3546, 0x4655, 0x5551, 0x5140, 0x4031,
+    0x6066, 0x667E, 0x7E85, 0x8584, 0x847B, 0x7B63, 0x7380,
+    0x9096, 0x96AE, 0xAEB5
+);
+
+const int M_SEG2[6] = int[](
+    0xB5B4, 0xB4AB, 0xAB93,
+    0xC0C6, 0xE0E6, 0xC3E3
+);
+
+vec3 morphTarget(uint idx, vec3 h, float t) {
+    int sIdx = int(idx % 26u);
+    int v = (sIdx < 20) ? M_SEG[sIdx] : M_SEG2[sIdx - 20];
+    vec2 a = vec2((v >> 11) & 31, (v >> 8) & 7);
+    vec2 b = vec2((v >> 3) & 31, v & 7);
+    vec2 pt = mix(a, b, h.x);
+    vec2 worldXY = (pt - vec2(14.0, 3.0)) / 4.0;
+    // Scatter softly around the chiseled 3D letter surface
+    vec3 jitter = (h - 0.5) * vec3(0.18, 0.18, 0.45);
+    return vec3(worldXY.x, worldXY.y + 0.35, 0.0) + jitter;
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= 262144u) return;
+
+    float fid = float(id);
+    vec3 h = hash31(fid * 0.01731 + 1.13);
+    float t = uTime.x;
+    float dt = clamp(uTime.y, 0.001, 0.035);
+
+    if (uTime.z > 0.5) {
+        // Initial turbulent entropy cloud
+        vec3 pos = (h - 0.5) * vec3(18.0, 11.0, 18.0);
+        vec3 vel = (hash31(fid * 0.0317 + 7.7) - 0.5) * 4.0;
+        P[id].posLife = vec4(pos, h.z);
+        P[id].velSeed = vec4(vel, h.x);
+        P[id].colSize = vec4(0.8, 0.85, 1.0, 1.5 + 2.5 * h.y);
+        return;
+    }
+
+    vec3 pos = P[id].posLife.xyz;
+    vec3 vel = P[id].velSeed.xyz;
+    float life = P[id].posLife.w;
+
+    // 5 Act weights across 0..62s:
+    // a1 (0..12):  Entropy Storm (curl-noise chaos)
+    // a2 (12..25): Ignition (Strange attractor filaments spiraling down canyon)
+    // a3 (25..39): Architecture (Vertical fiber-optic megastructure pillars + orbital gyro rings)
+    // a4 (39..52): Apotheosis (Forging MORPH monument + solar accretion halo)
+    // a5 (52..62): Equilibrium (Serene Saturn-like concentric harmonic orbital rings + golden embers)
+    float s1 = smoothstep(10.0, 14.5, t);
+    float s2 = smoothstep(23.0, 27.5, t);
+    float s3 = smoothstep(37.0, 41.0, t);
+    float s4 = smoothstep(50.0, 54.0, t);
+    float a1 = 1.0 - s1;
+    float a2 = s1 * (1.0 - s2);
+    float a3 = s2 * (1.0 - s3);
+    float a4 = s3 * (1.0 - s4);
+    float a5 = s4;
+
+    vec3 force = vec3(0.0);
+    vec3 targetCol = vec3(0.7, 0.85, 1.0);
+    float targetSize = 1.6 + 2.2 * h.y;
+
+    vec3 cAmber = vec3(1.00, 0.44, 0.10);
+    vec3 cCyan  = vec3(0.05, 0.88, 1.00);
+    vec3 cGold  = vec3(1.00, 0.82, 0.36);
+
+    // === ACT I: Chaotic 3D Curl-Noise Electromagnetic Storm ===
+    if (a1 > 0.001) {
+        vec3 cf = curlField(pos * 0.45, t * 1.4) * (5.5 + 4.5 * uSync2.z);
+        // Gentle bounding pullback so particles fill the camera frustum richly
+        force += a1 * (cf - pos * 0.22);
+        targetCol = mix(vec3(0.75, 0.85, 1.0), mix(cCyan, cAmber, h.z), smoothstep(3.0, 12.0, t));
+    }
+
+    // === ACT II: Strange Attractor Magnetic Rivers Flowing Through Canyon ===
+    if (a2 > 0.001) {
+        // Dual helical filament ribbons + Aizawa-inspired swirl
+        float lane = (h.x > 0.5) ? 1.0 : -1.0;
+        float zLoop = mod(pos.z + 18.0, 36.0) - 18.0;
+        float ang = zLoop * 0.32 + t * 1.8 * lane + h.y * 6.28318;
+        float rad = 2.4 + 1.4 * sin(zLoop * 0.25 - t) + 0.55 * uSync1.x;
+        vec3 tgt = vec3(cos(ang) * rad, sin(ang) * rad * 0.65 + 0.2, zLoop);
+        vec3 swirl = vec3(-sin(ang), cos(ang) * 0.65, -4.5 - 3.5 * uSync1.z);
+        force += a2 * ((tgt - pos) * 2.8 + swirl * 1.6 + curlField(pos * 0.6, t) * 1.2);
+        targetCol = mix(targetCol, mix(cAmber, cCyan, step(0.45, h.x)), a2);
+    }
+
+    // === ACT III: Architectural Blueprint Columns & Rotating Gyro Rings ===
+    if (a3 > 0.001) {
+        vec3 tgt;
+        if (h.z < 0.58) {
+            // Vertical glowing fiber-optic megastructure pillars arranged in a grand cathedral colonnade
+            float colIdx = floor(h.x * 16.0);
+            float colAng = colIdx * (6.2831853 / 16.0) + t * 0.08;
+            float colR = 5.4 + 2.6 * floor(h.y * 2.0);
+            float yPos = mod(h.y * 16.0 + t * (1.8 + 1.6 * uSync1.w) * (mod(colIdx, 2.0) < 0.5 ? 1.0 : -1.0), 14.0) - 7.0;
+            tgt = vec3(cos(colAng) * colR, yPos, sin(colAng) * colR);
+        } else {
+            // Giant rotating celestial gyroscope rings overhead
+            float ringIdx = floor(h.x * 3.0);
+            float ra = h.y * 6.2831853 + t * (0.55 + 0.25 * ringIdx) * (ringIdx == 1.0 ? -1.0 : 1.0);
+            float rr = 3.6 + ringIdx * 1.35 + 0.25 * uSync1.x;
+            tgt = vec3(cos(ra) * rr, sin(ra) * rr, 0.6);
+            float tilt = 0.55 * ringIdx + t * 0.25;
+            float ct = cos(tilt), st = sin(tilt);
+            tgt.yz = mat2(ct, -st, st, ct) * tgt.yz;
+        }
+        force += a3 * ((tgt - pos) * 4.2 + curlField(pos * 0.4, t) * (0.6 + 1.2 * uSync1.y));
+        targetCol = mix(targetCol, mix(cCyan, cGold, step(0.58, h.z)), a3);
+    }
+
+    // === ACT IV: APOTHEOSIS — 131k Particles Forge "MORPH" + 131k Solar Accretion Corona ===
+    if (a4 > 0.001) {
+        vec3 tgt;
+        if (h.z < 0.48) {
+            // Swarm tightly onto the chiseled 3D MORPH monument letters!
+            tgt = morphTarget(id, h, t);
+            // Explosive drop burst at t=39..40.5s
+            float dropBurst = exp(-pow((t - 39.2) * 2.0, 2.0));
+            tgt += normalize(tgt + 0.001) * dropBurst * 2.2;
+            targetCol = mix(targetCol, mix(cGold, vec3(1.0, 0.96, 0.86), uSync1.x * 0.6 + h.y * 0.4), a4);
+            targetSize = mix(targetSize, 2.1 + 1.6 * uSync1.x, a4);
+        } else {
+            // Blazing solar corona & swirling accretion disc behind MORPH
+            float ang = h.x * 6.2831853 + t * (0.45 + 0.4 * h.y);
+            float rad = 3.7 + pow(h.y, 1.4) * 5.2 + 0.35 * uSync1.x;
+            float zWave = sin(ang * 3.0 - t * 1.5) * 0.65;
+            tgt = vec3(cos(ang) * rad, sin(ang) * rad + 0.25, 1.4 + zWave);
+            targetCol = mix(targetCol, mix(cAmber, cCyan, smoothstep(4.0, 8.5, rad)), a4);
+        }
+        force += a4 * ((tgt - pos) * 5.0 + curlField(pos * 0.5, t) * (0.45 + 0.9 * uSync1.y));
+    }
+
+    // === ACT V: EQUILIBRIUM — Serene Saturn Harmonic Rings & Rising Golden Sparks ===
+    if (a5 > 0.001) {
+        vec3 tgt;
+        if (h.z < 0.30) {
+            // Soft luminous halo outlining MORPH
+            tgt = morphTarget(id, h, t);
+            targetCol = mix(targetCol, cGold, a5);
+            targetSize = mix(targetSize, 1.8, a5);
+        } else if (h.z < 0.84) {
+            // Concentric Saturn-like orbital harmonic rings tilted majestically around MORPH
+            float band = floor(h.y * 5.0);
+            float rad = 4.0 + band * 1.25 + fract(h.y * 5.0) * 0.24;
+            float ang = h.x * 6.2831853 + t * (0.28 / (1.0 + band * 0.20));
+            tgt = vec3(cos(ang) * rad, (h.z - 0.55) * 0.14, sin(ang) * rad);
+            float tilt = 0.34;
+            float ct = cos(tilt), st = sin(tilt);
+            tgt.yz = mat2(ct, -st, st, ct) * tgt.yz;
+            tgt.y += 0.25;
+            targetCol = mix(targetCol, mix(cGold, cCyan, band * 0.24), a5);
+            targetSize = mix(targetSize, 2.4, a5);
+        } else {
+            // Gently ascending golden firefly embers above the mirror sea
+            float ang = h.x * 6.2831853 + t * 0.12;
+            float rad = 2.0 + h.y * 9.5;
+            float yy = mod(h.z * 20.0 + t * 0.45, 7.0) - 1.5;
+            tgt = vec3(cos(ang) * rad, yy, sin(ang) * rad);
+            targetCol = mix(targetCol, vec3(1.0, 0.88, 0.58), a5);
+        }
+        force += a5 * ((tgt - pos) * 3.4);
+    }
+
+    // Damped semi-implicit Euler integration
+    float drag = mix(0.92, 0.86, s2);
+    vel = vel * pow(drag, dt * 60.0) + force * dt;
+    float spd = length(vel);
+    if (spd > 18.0) vel *= 18.0 / spd;
+    pos += vel * dt;
+
+    // Wrap z during Act II canyon dive so river stays infinitely dense
+    if (a2 > 0.5 && pos.z < -18.0) pos.z += 36.0;
+    if (a2 > 0.5 && pos.z > 18.0)  pos.z -= 36.0;
+
+    // Audio-reactive brightness & size modulation
+    float pulse = 0.65 + 0.55 * uSync1.x + 0.35 * uSync2.y + 0.25 * uSync1.w;
+    vec3 col = mix(P[id].colSize.rgb, targetCol * pulse, 0.12);
+    float sz = mix(P[id].colSize.a, targetSize * (0.85 + 0.35 * uSync1.x), 0.12);
+
+    P[id].posLife = vec4(pos, fract(life + dt * 0.2));
+    P[id].velSeed = vec4(vel, P[id].velSeed.w);
+    P[id].colSize = vec4(col, sz);
+}

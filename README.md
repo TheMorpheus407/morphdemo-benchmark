@@ -35,6 +35,10 @@ at the end of its run, including its own copy of the inputs above.
 | [`Inkling-2-Mini/`](Inkling-2-Mini/) | Thinking Machines Inkling 2 Mini | 2026-12-09 |
 | [`GPT-6.2-Astra/`](GPT-6.2-Astra/) | GPT-6.2 Astra | 2026-11-18 |
 | [`GPT-6.2-Sol/`](GPT-6.2-Sol/) | GPT-6.2 Sol | 2026-11-18 |
+| [`Gemini-4-Neon/`](Gemini-4-Neon/) | Gemini 4 Neon | 2026-11-19 |
+
+The Gemini 4 Neon folder includes the 4 KiB demo source in [`src/demo4k/`](Gemini-4-Neon/src/demo4k/).
+The archive provider flagged the prebuilt 4 KiB executable, so we omitted it.
 
 Build outputs, caches, IDE state and harness configuration are left out (see
 [`.gitignore`](.gitignore)); a `.gitignore` written by a model applies to its
