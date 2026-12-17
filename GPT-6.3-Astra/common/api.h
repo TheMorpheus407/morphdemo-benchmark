@@ -1,0 +1,33 @@
+#pragma once
+/* Small ABI declarations for the Nix runtime libraries. */
+typedef unsigned int U;
+typedef unsigned char B;
+typedef struct {U flags; void *format; int w,h,pitch; void *pixels;} Surface;
+extern int SDL_Init(U), SDL_SetHint(const char*,const char*), SDL_ShowCursor(int);
+extern void SDL_Quit(void), SDL_Delay(U);
+extern U SDL_GetTicks(void);
+extern void* SDL_CreateWindow(const char*,int,int,int,int,U);
+extern void SDL_DestroyWindow(void*);
+extern Surface *SDL_GetWindowSurface(void*);
+extern Surface *SDL_CreateRGBSurfaceFrom(void*,int,int,int,int,U,U,U,U);
+extern int SDL_UpdateWindowSurface(void*), SDL_UpperBlitScaled(Surface*,void*,Surface*,void*);
+extern int SDL_PollEvent(U*);
+extern void *eglGetProcAddress(const char*);
+extern void *eglGetPlatformDisplay(U,void*,const int*);
+extern void *eglCreateContext(void*,void*,void*,const int*);
+extern int eglInitialize(void*,void*,void*), eglBindAPI(U), eglMakeCurrent(void*,void*,void*,void*);
+extern const char *eglQueryString(void*,int);
+extern int eglTerminate(void*);
+extern U glCreateProgram(void), glCreateShader(U), glGetError(void);
+extern const char* glGetString(U);
+extern void glShaderSource(U,int,const char**,int*),glCompileShader(U),glAttachShader(U,U),glLinkProgram(U),glUseProgram(U);
+extern void glGetShaderInfoLog(U,int,int*,char*),glGetProgramInfoLog(U,int,int*,char*);
+extern void glUniform1f(int,float),glUniform2f(int,float,float),glUniform3f(int,float,float,float),glUniform4f(int,float,float,float,float);
+extern void glUniform1fv(int,int,const float*),glUniform4fv(int,int,const float*);
+extern void glBindFramebuffer(U,U),glGenFramebuffers(int,U*),glFramebufferTexture2D(U,U,U,U,int),glDrawBuffers(int,const U*);
+extern void glBindTexture(U,U),glGenTextures(int,U*),glTexParameteri(U,U,int),glTexImage2D(U,int,int,int,int,int,U,U,const void*),glActiveTexture(U),glGenerateMipmap(U);
+extern void glReadPixels(int,int,int,int,U,U,void*),glViewport(int,int,int,int);
+extern void glDrawArrays(U,int,int),glDrawArraysInstanced(U,int,int,int);
+extern void glEnable(U),glDisable(U),glBlendFunc(U,U),glClear(U),glClearColor(float,float,float,float),glFinish(void);
+extern void glGenBuffers(int,U*),glBindBuffer(U,U),glBufferData(U,long,void*,U);
+extern void glVertexAttribPointer(U,int,U,B,int,const void*),glEnableVertexAttribArray(U);
