@@ -39,6 +39,7 @@ at the end of its run, including its own copy of the inputs above.
 | [`MiniMax-M4/`](MiniMax-M4/) | MiniMax M4 | 2026-12-03 |
 | [`GPT-6.3-Astra/`](GPT-6.3-Astra/) | GPT-6.3 Astra | 2026-12-12 |
 | [`Claude-Opus-5.6/`](Claude-Opus-5.6/) | Claude Opus 5.6 | 2026-12-21 |
+| [`Claude-Sonnet-5.6/`](Claude-Sonnet-5.6/) | Claude Sonnet 5.6 | 2026-12-22 |
 
 The Gemini 4 Neon folder includes the 4 KiB demo source in [`src/demo4k/`](Gemini-4-Neon/src/demo4k/).
 The archive provider flagged the prebuilt 4 KiB executable, so we omitted it.

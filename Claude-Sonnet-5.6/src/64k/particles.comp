@@ -1,0 +1,549 @@
+// Eight million particles, every position a closed-form function of particle
+// number and time, splatted into a 1920x1080 light buffer.
+// mode 0: clear the buffer   mode 1: draw   mode 2: trace the attractor once
+layout(local_size_x=256)in;
+
+#define PATH 262144u
+
+vec3 sph(float u,float v){
+  float z=u*2.-1.,a=v*TAU;
+  return vec3(sqrt(max(1.-z*z,0.))*vec2(cos(a),sin(a)),z);
+}
+// roughly normal-distributed offset
+vec3 gs(uint s){
+  return vec3(hf(s)+hf(s+1u)+hf(s+2u),hf(s+3u)+hf(s+4u)+hf(s+5u),hf(s+6u)+hf(s+7u)+hf(s+8u))-1.5;
+}
+vec3 pal(float k){return .5+.5*cos(TAU*(k+vec3(0,.33,.67)));}
+
+// ------------------------------------------------------------ the letters ----
+// Each letter is a union of rounded bars with flat faces, 1.4 high.
+const float GX[5]=float[](0.,1.5,2.9,4.22,5.52);
+const int NS[5]=int[](4,32,16,15,3);
+#define SW .11              // half width of a stroke
+#define SD .15              // half depth
+#define SB .045             // bevel radius
+// stroke i of letter l, as (a,b)
+vec4 seg(int l,int i){
+  float a=float(i),b=a+1.;
+  if(l==0){                                              // M
+    const vec2 P[5]=vec2[](vec2(0),vec2(0,1.4),vec2(.55,.55),vec2(1.1,1.4),vec2(1.1,0));
+    return vec4(P[i],P[i+1]);
+  }
+  if(l==1){                                              // O
+    a*=TAU/32.;b*=TAU/32.;
+    return vec4(.5-.5*sin(a),.7+.7*cos(a),.5-.5*sin(b),.7+.7*cos(b));
+  }
+  if(l==4)return i==2?vec4(0,.7,1,.7):vec4(a,0,a,1.4);   // H
+  if(i==0)return vec4(0,0,0,1.4);                        // R and P
+  if(i==1)return vec4(0,1.4,.55,1.4);
+  if(i<14){
+    a=(a-2.)*PI/12.;b=(b-2.)*PI/12.;
+    return vec4(.55+.38*sin(a),1.04+.36*cos(a),.55+.38*sin(b),1.04+.36*cos(b));
+  }
+  return i==14?vec4(.55,.68,0,.68):vec4(.42,.68,.96,0);
+}
+// A point on the skin of letter l with its normal n, from two quasi-random
+// numbers (along the strokes, around the profile).  False if the point is
+// buried inside another stroke.
+bool letter(int l,float u,float q,uint s,out vec3 p,out vec3 n){
+  // a cap has the surface of this much straight stroke
+  const float A=SD-SB,B=SB*PI*.5,C=SW-SB,Q=A+B+C;
+  const float FACE=PI*C*C,BEVEL=2.*PI*SB*(C*PI*.5+SB),SIDE=2.*PI*SW*A,CAP=FACE+BEVEL+SIDE;
+  const float L=CAP/(4.*Q);
+  float total=0.;
+  for(int i=0;i<NS[l];i++){vec4 e=seg(l,i);total+=length(e.zw-e.xy)+2.*L;}
+  u*=total;
+  int j=0;
+  vec4 e=seg(l,0);
+  float len=length(e.zw-e.xy);
+  while(u>len+2.*L&&j<NS[l]-1){u-=len+2.*L;j++;e=seg(l,j);len=length(e.zw-e.xy);}
+  vec2 dir=(e.zw-e.xy)/len,side=vec2(-dir.y,dir.x);
+  float v=u-L;
+  bool cap=v<0.||v>len;
+  // the rounded rectangle of the profile: x across, y deep
+  q*=4.*Q;
+  int quad=int(q/Q);
+  q-=float(quad)*Q;
+  if(cap){                                               // round ends: by area
+    float h=hf(s+33u)*CAP;
+    q=h<FACE?Q-C*sqrt(hf(s+34u)):h<FACE+BEVEL?A+hf(s+34u)*B:hf(s+34u)*A;
+  }
+  vec2 x,m;
+  if(q<A){x=vec2(SW,q);m=vec2(1,0);}
+  else if(q<A+B){float th=(q-A)/SB;m=vec2(cos(th),sin(th));x=vec2(C,A)+m*SB;}
+  else{x=vec2(C-(q-A-B),SD);m=vec2(0,1);}
+  if((quad&1)!=0&&!cap){x.x=-x.x;m.x=-m.x;}
+  if(quad>1){x.y=-x.y;m.y=-m.y;}
+  vec2 o;
+  if(cap){
+    float th=(hf(s+31u)-.5)*PI;
+    vec2 d=(v<0.?-dir:dir)*cos(th)+side*sin(th);
+    o=(v<0.?e.xy:e.zw)+d*x.x;
+    n=vec3(d*m.x,m.y);
+  }else{
+    o=e.xy+dir*v+side*x.x;
+    n=vec3(side*m.x,m.y);
+  }
+  p=vec3(o,x.y);
+  // keep only the outer surface of the union
+  for(int i=0;i<NS[l];i++){
+    if(i==j)continue;
+    vec4 g=seg(l,i);
+    vec2 a=o-g.xy,b=g.zw-g.xy;
+    vec2 d=abs(vec2(length(a-b*clamp(dot(a,b)/dot(b,b),0.,1.)),x.y))-vec2(SW,SD)+SB;
+    if(length(max(d,0.))+min(max(d.x,d.y),0.)-SB<(i<j?.002:-.002))return false;
+  }
+  return true;
+}
+// glass in cyan and magenta, then polished gold under two coloured softboxes
+vec3 wordLight(vec3 p,vec3 n,vec3 eye,float t){
+  vec3 v=normalize(eye-p);
+  float nv=dot(n,v);
+  if(nv<=0.)return vec3(0);
+  vec3 r=reflect(-v,n);
+  vec3 hue=mix(vec3(.12,.65,1.),vec3(1.,.16,.6),ss(-1.9,1.9,p.x+sin(t*.8)*.6));
+  vec3 glass=hue*(.22+1.6*pow(1.-abs(n.z),2.)+.8*pow(.5+.5*cos(p.x*3.+p.y*5.-t*6.),12.));
+  vec3 l=normalize(vec3(sin(t*1.4),.55,.6));
+  vec3 env=vec3(.12,.4,.9)*ss(.15,.8,-r.x)+vec3(.9,.2,.4)*ss(.15,.8,r.x)+vec3(1.5,1.3,1.)*ss(.25,.85,r.y)+.05;
+  float sheen=exp(-pow(p.x*.5+p.y*.9-mod(t*3.1,8.)+4.,2.)*5.);
+  vec3 metal=vec3(1.,.62,.2)*(.07+.42*max(dot(n,l),0.)+.8*env+1.1*sheen+.12*(p.y+.6))+3.*pow(max(dot(r,l),0.),40.);
+  return mix(glass,metal,ss(45.,45.5,t-p.x*.12))*nv;
+}
+
+// ---------------------------------------------------------------- shapes ----
+// position and light of particle id in form k at time t
+void shape(int k,uint id,uint s,vec4 r,float t,vec3 eye,out vec3 p,out vec3 c){
+  if(k==0){
+    // television static on a plane that exactly fills the screen
+    uint q=hu(s+uint(t*24.)*7919u);
+    vec2 xy=vec2(hf(q),hf(q+1u))*2.-1.;
+    p=vec3(xy*vec2(3.99,2.25),0);
+    float g=hf(q+2u);
+    if(r.y>.3){c=vec3(0);return;}                     // fewer grains, more grain
+    float hum=1.+1.4*pow(max(0.,sin(xy.y*2.7-t*3.7)),14.);
+    float tear=step(.93,noise(vec3(floor(xy.y*40.),floor(t*11.),0)));
+    p.x+=tear*(hf(q+3u)*.3+.1);
+    c=vec3(g*g*g)*hum*mix(vec3(.75,.8,.9),pal(hf(q+4u)),.12)*6.*ss(0.,.5,t)*(.4+.6*ss(1.,7.,t))*(1.+.4*tear);
+    // each signal pulls some grains into a figure: dot, line, triangle ... circle
+    for(int i=0;i<8;i++){
+      float v=t-BLIP[i];
+      if(v<0.||v>.5||r.x>.07)continue;
+      const float SIDES[8]=float[](0.,2.,3.,4.,5.,6.,8.,90.);
+      float n=SIDES[i],a=r.z*TAU,rad=.3+.17*float(i);
+      vec3 f;
+      if(i==0)f=gs(s)*.03;
+      else if(i==1)f=vec3((r.z-.5)*1.2,0,0);
+      else{
+        float seg=TAU/n;
+        f=vec3(sin(a),cos(a),0)*rad*cos(seg*.5)/cos(mod(a,seg)-seg*.5);
+      }
+      float w=ss(0.,.05,v)*(1.-ss(.3,.5,v));
+      p=mix(p,f+gs(s+20u)*.006,w);
+      c=mix(c,vec3(.45,.85,1.),w);
+    }
+    return;
+  }
+  if(k==1){
+    // cosmic web: clusters on a jittered lattice joined by filaments
+    ivec3 n=ivec3(hu(s)%5u,hu(s+1u)%4u,hu(s+2u)%6u);
+    const ivec3 DIR[6]=ivec3[](ivec3(1,0,0),ivec3(0,1,0),ivec3(0,0,1),ivec3(1,1,0),ivec3(0,1,1),ivec3(1,0,1));
+    ivec3 m=n+DIR[hu(s+3u)%6u];
+    vec3 a=vec3(n)-vec3(2.,1.5,2.5)+vec3(h13(n),h13(n+7),h13(n+13))-.5;
+    vec3 b=vec3(m)-vec3(2.,1.5,2.5)+vec3(h13(m),h13(m+7),h13(m+13))-.5;
+    float u=r.x;
+    p=mix(a,b,u);
+    vec3 w=vec3(noise(p*1.7+t*.11),noise(p*1.7+31.),noise(p*1.7+67.-t*.09))-.5;
+    w+=.45*(vec3(noise(p*5.),noise(p*5.+9.),noise(p*5.+23.))-.5);
+    p+=w*.75*sin(PI*u)+w*.12;
+    p+=gs(s+5u)*(.016+.075*pow(abs(2.*u-1.),6.));
+    float node=pow(abs(2.*u-1.),5.);
+    c=mix(vec3(.11,.2,.62),vec3(1.,.55,.25),node)*(.5+1.7*noise(p*3.-t*.6));
+    if(r.y<.14){
+      p=a+gs(s+7u)*gs(s+17u).x*.24;
+      c=mix(vec3(.9,.75,.55),vec3(.4,.6,1.),hf(s+9u))*(.6+2.5*step(.985,hf(s+11u)));
+    }
+    p*=1.15;
+    c*=.95+.5*exp(-mod(t,BEAT)*7.)*step(11.25,t);
+    return;
+  }
+  if(k==2){
+    // spiral galaxy
+    float u=t-A_GALAXY;
+    if(r.w<.17){                                  // central bulge
+      vec3 g=gs(s)*gs(s+9u).x*.42*vec3(1,.7,1);
+      g.xz=rot(u*.5/(.25+length(g)))*g.xz;
+      p=g;
+      c=mix(vec3(1.,.8,.5),vec3(1.,.42,.18),ss(0.,.45,length(g)))*.24;
+    }else{
+      float rad=.12-log(1.-r.x*.97)*.62;
+      float arm=float(id%2u)*PI;
+      float off=gs(s).x*(.62-.08*rad);
+      if(hf(s+11u)<.28)off=(hf(s+12u)-.5)*PI;            // the disk between the arms
+      float a=arm+2.9*log(rad+.25)-u*.33+off;
+      a+=(noise(vec3(rad*4.,a*2.,0))-.5)*.3+(noise(vec3(rad*11.,a*4.,7))-.5)*.12;
+      p=vec3(cos(a)*rad,gs(s+6u).y*.05*(1.+rad*.3),sin(a)*rad);
+      float knot=ss(.66,.82,noise(p*8.));
+      c=mix(vec3(.22,.42,1.),vec3(1.,.7,.48),exp(-rad*1.7));
+      c=mix(c,vec3(1.,.2,.42)*3.,knot*step(hf(s+4u),.6)*ss(.25,.5,rad));
+      c*=.3+.62*exp(-off*off*9.)*(.4+1.2*noise(p*4.5));
+      c=mix(c,c.bgr*.8,step(.7,hf(s+13u))*(1.-exp(-off*off*3.)));   // old stars between
+      c*=1.-.9*exp(-pow((off+.24)*6.,2.))*ss(.2,.6,rad);      // dust lane
+      if(hf(s+8u)<.0015)c=mix(vec3(.6,.75,1.),vec3(1.,.8,.6),hf(s+10u))*22.;  // giants
+    }
+    p*=1.25;
+    // a shock ring leaves the core on every bar
+    float x=length(p.xz)-mod(u,BAR)*3.4;
+    c*=1.+1.6*exp(-x*x*22.)+.5*exp(-mod(u,BEAT)*8.);
+    p.y+=.06*exp(-x*x*22.);
+    return;
+  }
+  if(k==3){
+    // a ringed planet
+    vec3 sun=normalize(normalize(eye)*.55+vec3(.75,.3,.15));
+    if(r.w<.62){
+      vec3 n=sph(r.x,r.y);
+      vec3 q=n;q.xz=rot(t*.35)*q.xz;
+      float land=fbm(q*2.3+4.);
+      c=mix(vec3(.04,.16,.62),vec3(.02,.42,.5),ss(.4,.49,land));
+      c=mix(c,vec3(.72,.55,.2),ss(.49,.54,land));
+      c=mix(c,vec3(.1,.45,.16),ss(.56,.63,land));
+      c=mix(c,vec3(.9),ss(.82,.9,abs(q.y)+land*.15));
+      c=mix(c,vec3(.9,.92,1.),ss(.55,.75,fbm(q*4.+vec3(t*.12,0,9.)))*.6);
+      c*=.04+1.5*max(dot(n,sun),0.);
+      p=n*(1.02+.004*gs(s).x);
+      vec3 v=normalize(eye-p);
+      float nv=dot(n,v);
+      c*=nv>0.?1.:.02;
+      if(hf(s+2u)<.12){p=n*(1.05+.09*hf(s+3u));c=vec3(.15,.4,1.)*.5*pow(1.-abs(nv),3.)*(.3+max(dot(n,sun),0.));}
+    }else{
+      float rad=1.45+r.x*.95;
+      float a=r.y*TAU+t*.5*pow(rad,-1.5);
+      p=vec3(cos(a)*rad,gs(s).x*.006,sin(a)*rad);
+      float band=noise(vec3(rad*23.,0,0))*noise(vec3(rad*61.,3,0));
+      c=mix(vec3(.95,.72,.45),vec3(.55,.65,.95),noise(vec3(rad*9.,5,0)))*band*1.9;
+      // the planet's shadow on its rings
+      float b=dot(p,sun);
+      if(b<0.&&length(p-sun*b)<1.)c*=.08;
+    }
+    p.xy=rot(.38)*p.xy;p.yz=rot(.12)*p.yz;
+    p*=1.08;
+    return;
+  }
+  if(k==4){
+    // torus knot (3,5) wound from flowing threads
+    float u=r.x*TAU+t*.16;
+    vec3 a=vec3((1.15+.48*cos(5.*u))*cos(3.*u),.55*sin(5.*u),(1.15+.48*cos(5.*u))*sin(3.*u));
+    float v=u+.002;
+    vec3 b=vec3((1.15+.48*cos(5.*v))*cos(3.*v),.55*sin(5.*v),(1.15+.48*cos(5.*v))*sin(3.*v));
+    vec3 f=normalize(b-a),g=normalize(cross(f,vec3(0,1,0))),h=cross(f,g);
+    float thread=floor(r.y*14.)/14.*TAU+u*9.-t*3.;
+    float rad=r.z<.75?.17+.004*gs(s).x:.17*sqrt(hf(s+1u));
+    p=a+(g*cos(thread)+h*sin(thread))*rad;
+    c=pal(u/TAU*2.+.45-t*.12)*(r.z<.75?1.1:.3);
+    c*=1.+3.*pow(.5+.5*cos(u*6.-t*10.),24.);
+    return;
+  }
+  if(k==5){
+    // double helix with paired bases
+    float y=(r.x-.5)*5.2;
+    float a=y*2.3+t*1.5;
+    if(r.w<.56){
+      float side=r.y<.5?0.:PI;
+      vec3 q=vec3(cos(a+side)*.68,y,sin(a+side)*.68);
+      p=q+sph(r.z,hf(s))*.09*pow(hf(s+1u),.3);
+      c=(r.y<.5?vec3(.18,.62,1.):vec3(1.,.3,.62))*.9;
+    }else{
+      float level=floor(y*6.)/6.;
+      a=level*2.3+t*1.5;
+      float u=r.y;
+      vec3 q=vec3(cos(a),0,sin(a))*.68;
+      p=mix(q,-q,u)+vec3(0,level,0)+gs(s)*.016;
+      int base=int(hu(uint(int(level*6.)+64))%4u);
+      if(u>.5)base^=1;
+      const vec3 BASE[4]=vec3[](vec3(1.,.75,.2),vec3(.25,1.,.55),vec3(1.,.28,.2),vec3(.55,.35,1.));
+      c=BASE[base]*.75;
+      if(abs(u-.5)<.02)c=vec3(1.6);
+    }
+    c*=1.+2.2*exp(-pow(p.y-mod(t,BAR)*3.2+2.8,2.)*9.);
+    p.xy=rot(-.45)*p.xy;
+    return;
+  }
+  if(k==6){
+    // particles streaming along a strange attractor
+    uint i=(uint(r.x*float(PATH))+uint(t*2600.))%PATH;
+    vec4 q=att[i];
+    p=q.xyz+gs(s)*.008*(1.+2.*step(.9,r.y));
+    p.yz=rot(-.15)*p.yz;
+    p.xz=rot(t*.5)*p.xz;
+    c=mix(vec3(.08,.35,.9),vec3(1.,.5,.12),ss(.35,.8,q.w))*.85;
+    c*=1.+2.5*pow(.5+.5*cos(float(i)*.0009-t*9.),30.);
+    return;
+  }
+  if(k==7){
+    // a fractal tree; its levels grow out one after another
+    int depth=int(pow(r.x,.42)*9.999);
+    vec3 q=vec3(0,-1.75,0),d=vec3(0,1,0);
+    float len=.78,grow=(t-28.125-BEAT)*14.+4.,g=1.;
+    uint path=1u;
+    for(int l=0;l<=depth;l++){
+      g=clamp(grow-float(l),0.,1.);
+      if(l==depth){q+=d*len*r.y*g;break;}
+      q+=d*len*g;
+      uint child=hu(s+uint(l)*911u)%3u;
+      path=path*3u+child;
+      float az=float(child)*2.094+hf(path)*1.3+float(l)*2.4;
+      vec3 e=normalize(cross(d,abs(d.y)<.95?vec3(0,1,0):vec3(1,0,0))),f=cross(d,e);
+      d=normalize(d*.72+(e*cos(az)+f*sin(az))*(.55+.25*hf(path+5u))+vec3(0,.16,0));
+      len*=.77;
+    }
+    p=q+gs(s)*.055*exp(-float(depth)*.42);
+    c=mix(vec3(1.,.55,.18),vec3(.95,.32,.55),ss(3.,6.,float(depth)));
+    if(depth>7){
+      p+=gs(s+9u)*.04;
+      c=mix(vec3(1.,.4,.65),vec3(.35,.9,1.),hf(path))*1.3;
+    }
+    c*=g*(.6+.5*float(depth<6));
+    p.xz=rot(t*.45)*p.xz;
+    return;
+  }
+  if(k==8){
+    // a rotating hypercube
+    int e=int(id%32u),axis=e/8,v=e%8;
+    int low=v&((1<<axis)-1),corner=((v>>axis)<<(axis+1))|low;
+    vec4 a=vec4((corner&1)!=0?1.:-1.,(corner&2)!=0?1.:-1.,(corner&4)!=0?1.:-1.,(corner&8)!=0?1.:-1.);
+    vec4 b=a;
+    b[axis]=1.;
+    vec4 q=mix(a,b,r.x);
+    vec4 jit=vec4(gs(s),gs(s+9u).x);
+    c=vec3(0);
+    if(r.y<.14){q=(r.x<.5?a:b)+jit*.07;c=vec3(.35);}
+    else q+=jit*.014;
+    float fill=step(.86,r.y);                         // faint faces
+    q[(axis+1)%4]=mix(q[(axis+1)%4],r.z*2.-1.,fill);
+    q.xw=rot(t*.85)*q.xw;
+    q.zw=rot(t*.53)*q.zw;
+    q.yw=rot(sin(t*.4)*.3)*q.yw;
+    p=q.xyz*1.9/(2.9-q.w);
+    vec3 hue=mix(vec3(.15,.55,1.),vec3(1.,.4,.16),ss(-.9,.9,q.w));
+    c+=hue*(1.-.82*fill);
+    c*=1.+2.*pow(.5+.5*cos(r.x*TAU*2.-t*7.),16.)*(1.-fill);
+    return;
+  }
+  if(k==9){
+    // accretion disk around a black hole
+    float rad=.56+pow(r.x,1.9)*2.3;
+    float om=2.1*pow(rad,-1.5);
+    float a=r.y*TAU+om*t;
+    float swirl=a*3.-9.*log(rad)-t*1.1;
+    float arm=pow(.5+.5*cos(swirl+2.*noise(vec3(cos(a)*rad*2.,sin(a)*rad*2.,t*.3))),3.);
+    p=vec3(cos(a)*rad,gs(s).y*.022*rad,sin(a)*rad);
+    c=mix(vec3(1.,.9,.78)*1.7,vec3(1.,.42,.1),ss(.58,1.05,rad));
+    c=mix(c,vec3(.45,.08,.42),ss(1.1,2.3,rad));
+    c*=(.12+1.35*arm)*(.55+.9*noise(vec3(rad*14.,a*1.5,0)))*(1.-ss(2.2,2.85,rad));
+    // Doppler beaming: the approaching side is brighter
+    c*=pow(1.+.45*dot(vec3(-sin(a),0,cos(a)),normalize(eye-p)),2.5);
+    // thin jets along the axis
+    if(r.w<.025){
+      float h=fract(r.z+t*(.35+.3*hf(s+2u)))*2.6;
+      float side=r.y<.5?-1.:1.;
+      p=vec3(0,side*(.2+h),0)+gs(s+3u)*.02*(1.+h*2.);
+      c=vec3(.3,.55,1.)*1.6*exp(-h*1.3);
+    }
+    c*=1.+.6*exp(-mod(t,BAR*.5)*3.);
+    // everything falls in just before the end of the bar
+    float fall=ss(A_WORD-1.4,A_WORD-.12,t);
+    p.xz=rot(fall*fall*9./(rad+.3))*p.xz;
+    p*=1.-fall*fall*.97;
+    c*=1.-fall*.5;
+    return;
+  }
+  if(k==10){
+    // the word, assembled out of the burst: one letter per beat
+    int l=int(id%5u);
+    uint i=id/5u;
+    vec3 n;
+    bool outer=letter(l,float(i*3242174889u)*2.3283064e-10,float(i*2447445414u)*2.3283064e-10,s,p,n);
+    p.x+=GX[l]-3.26;p.y-=.7;
+    p*=.95;
+    float ta=A_WORD+BEAT*(float(l)+1.);
+    float w=ss(ta-.34,ta+.04,t-hf(s+3u)*.09);
+    float v=max(t-A_WORD,0.);
+    vec3 cloud=sph(hf(s+4u),hf(s+5u))*(.1+3.6*(1.-exp(-v*3.2))*pow(hf(s+6u),.45));
+    cloud.y*=.6;
+    cloud.xz=rot(v*.9/(.5+length(cloud)))*cloud.xz;
+    if(r.w<.78){                                  // the solid letters
+      c=outer?wordLight(p,n,eye,t)*8.5:vec3(0);
+      if(hf(s+9u)<.0007&&n.z>.5)c+=vec3(90.,80.,60.)*pow(max(sin(t*7.+hf(s+10u)*90.),0.),40.);
+    }else if(r.w<.88){                            // a soft aura and rising embers
+      p+=sph(r.y,r.z)*.3*hf(s);
+      c=mix(vec3(.2,.6,1.),vec3(1.,.55,.2),ss(45.,45.5,t-p.x*.12))*.16;
+      if(hf(s+8u)<.45){
+        float age=fract(t*(.35+.4*hf(s+11u))+hf(s+12u));
+        p+=vec3(sin(age*7.+r.y*9.)*.1,age*.8,cos(age*6.+r.z*9.)*.1);
+        c*=(1.-age)*6.*step(.8,hf(s+13u));
+      }
+    }else{                                        // two rings of dust in orbit
+      float side=r.y<.5?1.:-1.,a=r.x*TAU+t*side*(.4+.08*hf(s+14u));
+      float rad=3.75+gs(s).x*gs(s+9u).x*.5;
+      p=vec3(cos(a)*rad,gs(s+18u).y*.015,sin(a)*rad*.5);
+      p.xy=rot(.15*side)*p.xy;
+      c=mix(vec3(.3,.6,1.),vec3(1.,.66,.3),step(0.,side))*(.25+2.5*pow(.5+.5*cos(a*2.-t*3.*side),30.)+12.*step(.999,hf(s+15u)));
+    }
+    c*=1.+2.5*exp(-max(t-ta,0.)*7.)*step(ta,t);
+    p=mix(cloud,p,w);
+    c=mix(mix(vec3(1.,.6,.3),vec3(.5,.35,1.),hf(s+7u))*(.1+.5*exp(-v*3.))*(.15+5.*pow(hf(s+16u),9.))*(.25+.75*ss(0.,.3,v)),c,ss(.35,.9,w));
+    return;
+  }
+  if(k==11){
+    // the ordered universe: a mandala of nine rings that changes on every bar
+    int ring=int(id%9u);
+    const float N[9]=float[](6.,12.,8.,24.,12.,36.,18.,48.,72.);
+    float n=N[ring],th=r.x*TAU,u=max(t-A_ORDER,0.);
+    float odd=(ring&1)==0?1.:-1.;
+    float blend=ss(.76,1.,fract(u/BAR)),wave=0.;
+    for(int j=0;j<2;j++){
+      int v=int(u/BAR)+j;
+      const float MUL[4]=float[](1.,2.,1.,1.5);
+      wave+=pow(abs(cos(th*n*MUL[v&3]*.5)),((ring+v)&1)==0?.4:3.)*(j==0?1.-blend:blend);
+    }
+    float base=.17+float(ring)*.205;
+    float rad=base+wave*.17;
+    if(r.y<.22)rad=mix(base,rad,r.z);                  // petals filled with light
+    else if(r.y<.3){rad=base-.03;}                     // and separating circles
+    float spin=t*.16*odd*(1.-float(ring)*.065);
+    float open=ss(A_ORDER+float(ring)*.12,A_ORDER+1.3+float(ring)*.12,t);
+    th+=spin+(1.-open)*(2.+float(ring)*.3);
+    c=pal(float(ring)*.085+.52+.08*sin(t*.6))*(.7+.3*wave);
+    if(r.y<.22)c*=.28;
+    if(hf(s+14u)<.05){                                 // comets race round the rings
+      float tail=hf(s+15u);
+      th=floor(hf(s+16u)*3.)*TAU/3.+odd*(u*(2.4-float(ring)*.18)-tail*tail*1.4)+float(ring);
+      rad=base-.03+gs(s).x*.012*(1.-tail);
+      c=mix(c,vec3(1),.6)*pow(1.-tail,3.)*7.;
+    }
+    rad*=.25+.75*open;
+    // rings ride a wave in depth
+    float z=sin(th*n)*.035*open+.2*sin(u*2.4-float(ring)*.75)*ss(0.,1.5,u)+.45*(1.-open)*gs(s).z;
+    p=vec3(cos(th)*rad,sin(th)*rad,z);
+    p=p*1.08+gs(s+3u)*.0035;
+    if(hf(s+6u)<.03){p.xy*=1.+.08*hf(s+7u);p.z+=gs(s+8u).x*.5;c*=.6;}
+    // one ring lights up on each beat, travelling outwards
+    float beat=t/BEAT;
+    c*=1.+2.6*exp(-fract(beat)*4.)*float(int(beat)%9==ring)+.35*exp(-fract(beat)*7.);
+    return;
+  }
+  // the end: everything in one point
+  float a=r.x*TAU,h=hf(s);
+  p=gs(s+1u)*.022+vec3(cos(a),sin(a),0)*.02*h;
+  if(r.y<.012){                                        // a slow halo of stragglers
+    float rad=.25+1.6*h*h;
+    p=vec3(cos(a+t*.3/rad)*rad,sin(a+t*.3/rad)*rad,gs(s+9u).x*.1);
+    c=vec3(.6,.75,1.)*.8*(1.-ss(58.,61.5,t));
+    return;
+  }
+  if(r.y<.05){
+    float arm=floor(r.z*4.)*PI*.5,len=gs(s+4u).x*gs(s+5u).y*.9;
+    p=vec3(cos(arm),sin(arm),0)*len+gs(s+6u)*.004;
+    c=vec3(.75,.85,1.)*.02;
+    return;
+  }
+  c=vec3(1.,.9,.78)*.011*(1.+2.*exp(-max(t-57.1875,0.)*2.5)*step(57.1875,t)+1.5*exp(-max(t-59.0625,0.)*3.)*step(59.0625,t));
+}
+
+// ------------------------------------------------------------- timeline ----
+// start of each form, lead-in and duration of the transition into it
+const float KT[13]=float[](-9.,A_DUST,A_GALAXY,A_FORMS,24.375,26.25,28.125,30.,31.875,A_HOLE,A_WORD,A_ORDER,A_ONE);
+const float KL[13]=float[](0.,.05,.08,.2,.2,.2,.2,.2,.2,.3,.04,.25,.3);
+const float KD[13]=float[](1.,4.2,.75,.62,.55,.55,.55,.55,.55,1.5,.3,1.1,2.6);
+const float KE[13]=float[](1.,.55,.62,.62,.55,.6,.6,.62,.5,.55,.62,.62,1.);  // exposure
+
+void attractor(){
+  vec3 q=vec3(.1,.1,0);
+  for(uint i=0u;i<PATH+2000u;i++){
+    vec3 d=vec3((q.z-.7)*q.x-3.5*q.y,3.5*q.x+(q.z-.7)*q.y,
+                .6+.95*q.z-q.z*q.z*q.z/3.-(q.x*q.x+q.y*q.y)*(1.+.25*q.z)+.1*q.z*q.x*q.x*q.x);
+    q+=d*.006;
+    if(i>=2000u)att[i-2000u]=vec4(vec3(q.x,q.z-.55,q.y)*1.55,length(d)*.2);
+  }
+}
+
+void main(){
+  uint id=gl_GlobalInvocationID.x;
+  if(U.y==0.){acc[id]=uvec4(0);return;}
+  if(U.y==2.){if(id==0u)attractor();return;}
+
+  uint s=hu(id*7u+1u);
+  vec4 r=vec4(hf(s+100u),hf(s+101u),hf(s+102u),hf(s+103u));
+  uint fs=hu(s^uint(T*60.+.5)*2654435761u);       // per-frame jitter
+  float t=max(T-hf(fs)*.013,0.);                   // motion blur
+
+  int k=0;
+  for(int i=1;i<13;i++)if(t>=KT[i]-KL[i])k=i;
+  float start=KT[k]-KL[k]+r.w*KD[k]*.45,span=KD[k]*.55;
+  if(k==1){start=A_DUST+r.w*.3;span=3.6;}             // the static implodes slowly
+  float w=k==0?1.:clamp((t-start)/span,0.,1.);
+  w=w*w*(3.-2.*w);
+
+  Cam cm=camera(t);
+  vec3 p=vec3(0),c=vec3(0);
+  // one call site for shape(), so the compiler keeps a single copy of it
+  for(int pass=0;pass<2;pass++){
+    if(pass==0?w<=0.:w>=1.)continue;
+    vec3 q,d;
+    // the static freezes the moment it starts to condense
+    shape(k-pass,id,s,r,pass==1&&k==1?min(t,start):t,cm.o,q,d);
+    d*=KE[k-pass];
+    if(pass==0){p=q;c=d;continue;}
+    p=mix(q,p,w);
+    c=mix(d,c,w);
+    if(k==1){
+      // noise spirals into one point, which bursts open as the first structure
+      float z=pow(sin(PI*w),2.),rr=length(p.xy),a=atan(p.y,p.x)+z*3./(.5+rr);
+      rr*=1.-z*(.78+.17*cos(5.*a+rr*7.-t*7.));
+      p=vec3(vec2(cos(a),sin(a))*rr,p.z*(1.-.8*z));
+      c*=1.-.6*z;
+    }
+    vec3 m=p*1.4;
+    float amp=k==1?.2:k==10?0.:.28;
+    p+=vec3(sin(m.y*2.3+t)+cos(m.z*1.7-t),sin(m.z*2.1+t*1.3)+cos(m.x*1.9),sin(m.x*2.5-t)+cos(m.y*1.5+t*.7))*sin(PI*w)*amp*.5;
+  }
+
+  vec3 q=transpose(cm.m)*(p-cm.o);
+  if(q.z<.1)return;
+  vec2 a=q.xy/q.z;
+  // gravitational lensing: light bends round the hole
+  float lens=ss(A_HOLE-.2,A_HOLE+1.6,t)*(1.-ss(A_WORD-.12,A_WORD,t));
+  if(lens>0.){
+    vec3 h=transpose(cm.m)*(-cm.o);
+    vec2 b=h.xy/h.z;
+    float dl=h.z,behind=q.z-dl,rs=.13*lens;
+    float shadow=2.6*rs/dl;
+    if(behind>0.){
+      vec2 v=a-b;
+      float beta=max(length(v),1e-5);
+      float te2=2.*rs*behind/(dl*q.z)*2.;
+      float sq=sqrt(beta*beta+4.*te2);
+      // most particles form the direct image, the rest the mirrored one
+      bool mirror=hf(s+200u)<.3;
+      float th=mirror?(beta-sq)*.5:(beta+sq)*.5;
+      if(mirror){c*=clamp(te2/(beta*beta+te2*.3),0.,1.);}
+      if(abs(th)<shadow)return;
+      a=b+v/beta*th;
+    }
+  }
+  vec2 px=vec2(960,540)+a*cm.fl*540.;
+  // depth of field: spread each particle over its circle of confusion
+  float coc=min(cm.ap*abs(q.z-cm.fc)/q.z,70.);
+  float ang=hf(fs+1u)*TAU;
+  px+=vec2(cos(ang),sin(ang))*sqrt(hf(fs+2u))*coc+vec2(hf(fs+3u),hf(fs+4u))-.5;
+  ivec2 ip=ivec2(floor(px));
+  if(ip.x<0||ip.y<0||ip.x>=1920||ip.y>=1080)return;
+  // surfaces keep their brightness with distance
+  c*=16./(q.z*q.z+.6);
+  if(t>=A_ONE)c*=1.-ss(61.,62.6,t);
+  uvec3 v=uvec3(c*55.+hf(fs+5u));
+  uint o=uint(ip.y*1920+ip.x);
+  if(v.x>0u)atomicAdd(acc[o].x,v.x);
+  if(v.y>0u)atomicAdd(acc[o].y,v.y);
+  if(v.z>0u)atomicAdd(acc[o].z,v.z);
+}

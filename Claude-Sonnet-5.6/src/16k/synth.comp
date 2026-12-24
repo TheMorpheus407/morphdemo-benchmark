@@ -1,0 +1,242 @@
+// MORPH/16k soundtrack, rendered before the first frame.  U.y = 0: the score
+// (dry stereo and reverb send); otherwise reverb and final mix.
+layout(local_size_x=256) in;
+#define SR 48000.
+
+float F(float m){return 440.*exp2((m-69.)/12.);}
+float S(float x){return sin(TAU*fract(x));}
+float rnd(uint i){return hf(i)*2.-1.;}
+float vn(float x,uint seed){
+  float i=floor(x),f=x-i;
+  return mix(rnd(uint(i)+seed),rnd(uint(i)+1u+seed),f*f*(3.-2.*f));
+}
+vec2 pan(float p){return vec2(1.-p,p)*1.4;}
+
+// ---- harmony: one root and third per bar (7 = bare fifth) ---------------
+const int ROOT[25]=int[](40,40,40,40,41,41, 40,40,36,36,45,47, 40,40,43,43,38,47, 36,36,38,38,40,40,40);
+const int THIRD[25]=int[](7,7,7,7,7,7, 3,3,4,4,3,4, 3,3,4,4,4,4, 4,4,4,4,4,4,4);
+
+// ---- voices -----------------------------------------------------------------
+float kick(float t){return t<0.?0.:S(47.*t+3.4*(1.-exp(-t*30.)))*exp(-t*6.)*min(t*900.,1.);}
+float boom(float t){return t<0.?0.:S(33.*t+2.*(1.-exp(-t*9.)))*exp(-t*1.3)*min(t*400.,1.);}
+float anvil(float t,float f,uint i){
+  if(t<0.||t>2.)return 0.;
+  const float r[5]=float[](1.,2.76,5.404,8.933,13.34);
+  float s=0.;
+  for(int k=0;k<5;k++)s+=S(f*r[k]*t)*exp(-t*(5.+float(k)*4.5))/(1.+float(k)*.5);
+  return (s+rnd(i)*exp(-t*110.)*.8)*min(t*2000.,1.);
+}
+float bell(float t,float f){
+  if(t<0.||t>4.)return 0.;
+  return S(f*t+.55*exp(-t*3.5)*S(f*3.5*t))*exp(-t*2.3)*min(t*500.,1.)+.25*S(f*2.01*t)*exp(-t*5.);
+}
+float glass(float t,float f){
+  if(t<0.)return 0.;
+  return (S(f*t+.2*exp(-t*16.)*S(f*2.*t))+.25*S(f*3.*t)*exp(-t*14.))*exp(-t*9.)*min(t*400.,1.);
+}
+// additive voice through "ah" formants
+vec2 choir(float f,float t,float bright){
+  vec2 s=vec2(0);
+  for(int c=0;c<2;c++){
+    float g=f*(c==0?.9965:1.0035),ph=g*t+g*.0012*S(t*(5.1+float(c)*.4));
+    for(int h=1;h<14;h++){
+      float x=g*float(h);
+      float a=exp(-pow((x-640.)/150.,2.))+.55*exp(-pow((x-1090.)/170.,2.))+bright*.3*exp(-pow((x-2750.)/420.,2.))+.28/float(h*h);
+      s[c]+=a*S(ph*float(h));
+    }
+  }
+  return s;
+}
+
+struct Mix{vec2 dry,send;};
+void add(inout Mix m,vec2 v,float rev){m.dry+=v;m.send+=v*rev;}
+
+vec4 song(uint i){
+  float t=float(i)/SR;
+  int bar=min(int(t/BAR),24),st=int(t/(BT*.25)),s16=st%16;
+  float tb=mod(t,BAR),q=mod(t,BT),e=mod(t,BT*.25);
+  int root=ROOT[bar],third=THIRD[bar];
+  float n=rnd(i),hp=n-rnd(i-1u);
+  Mix m=Mix(vec2(0),vec2(0));
+
+  // drone and molten rumble
+  if(t<31.){
+    float g=ss(0.,5.,t)*(1.-.65*ss(14.9,15.1,t))*(1.-ss(28.,31.,t));
+    // whole cycles per bar, so a change of root is click-free
+    float f=floor(F(float(root-12))*BAR+.5)/BAR;
+    vec2 d=vec2(0);
+    float bright=.55-.3*ss(3.,14.,t);
+    for(int h=1;h<12;h++){
+      float a=exp(-float(h)*bright)/float(h);
+      d+=a*vec2(S((f-.4)*float(h)*t),S((f+.4)*float(h)*t));
+    }
+    add(m,d*g*.12*(1.+.3*S(t*.21)),.15);
+  }
+  if(t<17.){
+    float g=ss(0.,2.5,t)*(1.-ss(15.,17.,t));
+    add(m,vec2(vn(t*190.,3u)+vn(t*47.,11u),vn(t*176.,5u)+vn(t*43.,13u))*g*.1,.1);
+  }
+  // lava bubbles, more of them as the melt heats up, under a warm chord
+  if(t<15.5){
+    int cell=int(t*9.);
+    for(int k=0;k<3;k++){
+      uint c=uint(cell-k)*7u+3u;
+      float dt=t-(float(cell-k)+hf(c+1u))/9.;
+      if(dt<0.||hf(c)<.75-.3*ss(3.,14.,t))continue;
+      float f=130.+520.*hf(c+2u)*hf(c+3u);
+      add(m,pan(hf(c+4u))*S(f*dt*(1.+dt*9.))*exp(-dt*22.)*min(dt*300.,1.)*.16*ss(.3,2.,t),.4);
+    }
+    vec2 p=vec2(0);
+    for(int k=0;k<3;k++){
+      float f=floor(F(float(root+12+(k==1?7:k*6)))*BAR+.5)/BAR;
+      p+=vec2(S((f-.4)*t),S((f+.4)*t))*(1.+.5*S(t*(.7+float(k)*.23)));
+    }
+    add(m,p*ss(2.,11.,t)*(1.-ss(14.8,15.,t))*.028,.7);
+  }
+  // crackles of the cooling skin
+  {
+    int cell=int(t*60.);
+    for(int k=0;k<3;k++){
+      uint c=uint(cell-k)*5u+17u;
+      float h=hf(c);
+      float amount=ss(1.,6.,t)*(1.-ss(18.,25.,t));
+      if(h<.8||amount<=0.)continue;
+      float dt=t-(float(cell-k)+hf(c+1u))/60.;
+      if(dt>0.)add(m,pan(hf(c+2u))*hp*exp(-dt*(300.+hf(c+3u)*900.))*(h-.8)*1.3*amount,.5);
+    }
+  }
+  // anvil strikes approaching, faster and faster
+  {
+    const float at[8]=float[](3.75,7.5,10.,11.25,12.5,13.125,13.75,14.375);
+    for(int k=0;k<8;k++)add(m,pan(k%2==0?.3:.7)*anvil(t-at[k],F(64.+float(k/3)),i)*(.08+.03*float(k)),1.);
+  }
+  // risers
+  {
+    float u=ss(9.5,15.,t)*step(t,15.)+ss(27.5,30.,t)*step(t,30.)+ss(35.,37.5,t)*step(t,37.5)*.8
+      +ss(42.5,45.,t)*step(t,45.)+ss(48.,50.,t)*step(t,50.)*.6;
+    if(u>0.){
+      float r=t*(300.+u*u*2500.);
+      add(m,vec2(vn(r,1u),vn(r+7.7,2u))*u*u*.22,.4);
+      add(m,vec2(S(F(52.)*t+u*u*9.),S(F(59.)*t+u*u*13.))*u*u*u*.07,.6);
+    }
+  }
+  // impacts and the quench: boom, hiss, struck metal
+  {
+    const float at[6]=float[](15.,30.,37.5,45.,50.,57.5);
+    for(int k=0;k<6;k++){
+      float dt=t-at[k];
+      if(dt<0.)continue;
+      float g=k==2||k==4?.45:1.;
+      add(m,vec2(boom(dt))*.5*g,.25);
+      add(m,vec2(n,rnd(i+7u))*exp(-dt*5.)*.16*g,.8);
+      add(m,(anvil(dt,F(52.),i)*pan(.35)+anvil(dt,F(59.),i+9u)*pan(.65))*.2*g,1.);
+    }
+    float dt=t-15.;
+    if(dt>0.)add(m,vec2(hp,rnd(i+3u)-rnd(i+2u))*exp(-dt*.8)*min(dt*30.,1.)*.17*(1.+.5*vn(t*40.,9u)),.4);
+  }
+  // ---- rhythm -----------------------------------------------------------
+  bool forge=bar>=6&&bar<12,lat=bar>=12&&bar<18,fin=bar>=20&&bar<23;
+  float duck=1.;
+  {
+    float tk=-1.;
+    if(forge)tk=bar<10?(s16>=10?float(s16-10):float(s16))*BT*.25+e:q;
+    if(lat)tk=q;
+    if(fin)tk=mod(t,BT*2.);
+    if(tk>=0.){
+      add(m,vec2(kick(tk))*(fin?.3:.42),.04);
+      duck=1.-.55*exp(-tk*7.);
+    }
+  }
+  if(forge){
+    float ta=mod(t+BT,BT*2.);
+    add(m,anvil(ta,F(int(t/(BT*2.))%2==0?76.:71.),i)*pan(int(t/(BT*2.))%2==0?.35:.65)*.17,.6);
+    if(bar>=7)add(m,pan(.5+.3*(s16%2==0?1.:-1.))*hp*exp(-e*70.)*(s16%4==2?.13:.06),.2);
+  }
+  if(lat){
+    float tc=mod(t+BT,BT*2.);
+    add(m,vec2(n,rnd(i+5u))*(exp(-tc*19.)+exp(-abs(tc-.012)*260.)+exp(-abs(tc-.024)*260.))*.17,.55);
+    add(m,pan(.38)*hp*exp(-mod(t+BT*.5,BT)*40.)*.12,.15);
+    add(m,pan(.66)*hp*exp(-e*120.)*.06,.15);
+  }
+  // bass
+  if(forge||lat){
+    const int pat=0x4D49; // bits: which sixteenths sound
+    int on=forge?pat:0xCCCC;
+    int k=s16;
+    while(k>=0&&(on>>k&1)==0)k--;
+    if(k>=0){
+      float tn=float(s16-k)*BT*.25+e,f=F(float(root-(root>43?12:0)+(forge&&k==14?12:0)));
+      float v=S(f*tn+.22*exp(-tn*7.)*S(f*tn))+.35*S(f*.5*tn);
+      add(m,vec2(tanh(v*2.2))*exp(-tn*4.5)*min(tn*500.,1.)*.13*duck,.05);
+    }
+  }
+  // crystals born: one bell per pair, rising
+  for(int k=0;k<16;k++){
+    const int mel[16]=int[](64,71,67,74,71,76,74,79,76,81,79,83,81,86,83,88);
+    float dt=t-(17.5+float(k)*BT);
+    if(dt<0.||dt>4.)continue;
+    add(m,pan(k%2==0?.25:.75)*bell(dt,F(float(mel[k])))*.2,.9);
+  }
+  // glassy arpeggio through the lattice, with ping-pong repeats
+  for(int k=0;k<5;k++){
+    int s=st-k*3;
+    float tn=e+float(k)*3.*BT*.25,ts=float(s)*BT*.25;
+    if(ts<30.||ts>=45.&&ts<50.||ts>=57.5)continue;
+    int b=int(ts/BAR),r=ROOT[b],th=THIRD[b];
+    int seq[12]=int[](0,th,7,12,12+th,19,24,19,12+th,12,7,th);
+    float soft=ts>=45.?.5:smoothstep(30.,33.,ts);
+    add(m,pan(k%2==0?.3:.7)*glass(tn,F(float(r+24+seq[(s+(s/48)*3)%12])))*.24*pow(.6,float(k))*soft,.5);
+  }
+  // choir: crossfades from bar to bar
+  if(t>=32.){
+    for(int k=0;k<2;k++){
+      int b=min(int(t/BAR),24)-k;
+      float tc=t-float(b)*BAR;
+      if(k==1&&tc>BAR+.6)continue;
+      float env=min(tc/.6,1.)*(1.-ss(BAR,BAR+.6,tc));
+      float level=(t<45.?.11*ss(32.,40.,t):.17)*env*(1.-ss(57.5,61.,t)*.6);
+      int r=ROOT[b]+12,th=THIRD[b];
+      vec2 v=choir(F(float(r)),t,ss(45.,52.,t))+choir(F(float(r+th)),t,.5)+choir(F(float(r+7)),t,ss(45.,52.,t));
+      if(t>=45.)v+=choir(F(float(r+12)),t,1.)*.6;
+      add(m,v*level*duck*.55,.6);
+    }
+  }
+  // final theme: a bell for each letter, then the answer
+  {
+    const float at[13]=float[](50.,50.625,51.25,51.875,52.5,53.75,54.375,55.,56.25,56.875,57.5,57.5,57.5);
+    const int mel[13]=int[](74,78,81,83,86,83,81,80,83,85,76,80,88);
+    for(int k=0;k<13;k++){
+      float dt=t-at[k];
+      if(dt<0.||dt>4.)continue;
+      add(m,pan(.2+.6*hf(uint(k)+55u))*(bell(dt,F(float(mel[k])))+.5*bell(dt,F(float(mel[k]-12))))*.17,.8);
+    }
+  }
+  // closing chord
+  if(t>57.5){
+    float dt=t-57.5;
+    for(int k=0;k<6;k++){
+      int semi[6]=int[](0,7,12,16,19,24);
+      float f=F(float(40+semi[k]));
+      add(m,pan(.2+.12*float(k))*(S(f*dt)+.4*S(f*2.003*dt))*exp(-dt*.7)*min(dt*40.,1.)*.06,.6);
+    }
+  }
+  float master=min(t*1.5,1.)*(1.-ss(59.3,61.3,t));
+  return vec4(m.dry,m.send)*master;
+}
+
+void main(){
+  uint i=gl_GlobalInvocationID.x;
+  if(U.y==0.){dry[i]=song(i);return;}
+  // reverb: 96 decaying taps from the send bus, decorrelated left and right
+  vec2 wet=vec2(0);
+  for(int k=0;k<96;k++){
+    float u=hf(uint(k)*3u+1u);
+    int d=int((.013+u*u*2.2)*SR),j=int(i)-d;
+    if(j<0)continue;
+    float g=exp(-float(d)/SR*2.1)*(hf(uint(k)*3u+2u)<.5?-1.:1.);
+    vec2 s=dry[j].zw;
+    if(k%2==0)wet.x+=(s.x+.35*s.y)*g;else wet.y+=(s.y+.35*s.x)*g;
+  }
+  vec2 v=dry[i].xy+wet*.2;
+  snd[i]=tanh(v*1.4)*.98;
+}

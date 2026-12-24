@@ -1,0 +1,24 @@
+SDL_SetHint
+SDL_Init
+SDL_CreateWindow
+SDL_GL_CreateContext
+SDL_ShowCursor
+SDL_OpenAudioDevice
+SDL_QueueAudio
+SDL_PauseAudioDevice
+SDL_GetTicks
+SDL_PollEvent
+SDL_GL_GetDrawableSize
+SDL_GL_SwapWindow
+SDL_Quit
+-                               # libGL is loaded once the context exists
+glCreateShaderProgramv
+glUseProgram
+glUniform4f
+glDispatchCompute
+glMemoryBarrier
+glBindBufferBase
+glBufferData
+glGetBufferSubData
+glViewport
+glRecti

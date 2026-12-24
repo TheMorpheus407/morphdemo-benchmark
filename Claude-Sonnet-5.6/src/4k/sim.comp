@@ -1,0 +1,158 @@
+// MORPH/4k "MYCELIA".  U.y picks the pass: 0 soundtrack, 1 scatter the agents
+// and bake the distance field of the word, 2 move the agents, 3 diffuse and
+// decay the trails, 4 copy them back.
+layout(local_size_x=1024) in;
+
+// ---------------- the word MORPH as polylines: x+32*y, -1 lifts the pen ----
+const int P[]=int[](0,192,66,196,4,-1,
+  7,38,166,199,201,170,42,9,7,-1,
+  12,204,207,176,144,111,108,-1,110,16,-1,
+  18,210,213,182,150,117,114,-1,
+  24,216,-1,28,220,-1,120,124);
+float txt(vec2 p){
+  float d=99.;
+  for(int i=0;i<P.length()-1;i++){
+    int a=P[i],b=P[i+1];
+    if(a<0||b<0)continue;
+    vec2 A=vec2(a%32,a/32),e=vec2(b%32,b/32)-A,q=p-A;
+    d=min(d,length(q-e*clamp(dot(q,e)/dot(e,e),0.,1.)));
+  }
+  return d;
+}
+
+// ---------------- synthesiser ---------------------------------------------
+float F(float n){return 440.*exp2((n-69.)/12.);}
+float O(float f,float t){return sin(6.2831853*fract(f*t));}
+float W(float f,float t,float k){float s=0.;for(float h=1.;h<9.;h++)s+=O(f*h,t)/h*exp(-h*k);return s;}
+float vn(float x){int i=int(floor(x));float f=fract(x);return mix(R(uint(i)),R(uint(i+1)),f*f*(3.-2.*f))*2.-1.;}
+ivec2 chord(int bar){return bar>=29?ivec2(50,4):ivec2[](ivec2(50,3),ivec2(46,4),ivec2(53,4),ivec2(48,4))[(bar/2)%4];}
+int tone(ivec2 c,int k){return c.x+int[](0,c.y,7,12,12+c.y,19)[k];}
+float L(uint i,uint p){return float(i%p)/48000.;}
+
+vec2 song(uint i){
+  float t=float(i)/48000.,order=ss(0.,15.,t),n=R(i)*2.-1.,n1=R(i-1u)*2.-1.,duck=1.;
+  int bar=int(i/96000u);
+  ivec2 ch=chord(bar);
+  vec2 o=vec2(0);
+  if(kickOn(bar)){
+    float kt=L(i,24000u),bt=L(i,12000u);
+    duck-=.7*exp(-kt*6.);
+    o+=sin(6.2831853*(48.*kt-3.6*exp(-kt*32.)))*exp(-kt*7.5)*.6;
+    if(bar>=10)o+=(n-n1)*exp(-L(i+12000u,24000u)*45.)*.19*vec2(.7,1.);
+    if(bar>=16){
+      float ct=L(i+24000u,48000u);
+      o+=(n-n1)*exp(-L(i,6000u)*90.)*.075*vec2(1.,.6);
+      o+=(n-.6*n1)*(exp(-ct*16.)+exp(-abs(ct-.011)*300.)+exp(-abs(ct-.022)*300.))*.24+O(185.,ct)*exp(-ct*30.)*.2;
+    }
+    int e=int(i/12000u)%8;
+    float f=F(float(ch.x-12+e/7*12));
+    o+=sin(6.2831853*f*bt+2.5*exp(-bt*9.)*O(f,bt))*exp(-bt*6.)*min(bt*400.,1.)*((e&1)==1?.3:.15)*duck;
+  }
+  // plucked arpeggio with ping-pong echoes; bells during the break
+  for(int j=0;j<5;j++){
+    uint d=uint(j)*18000u;
+    if(i<d)break;
+    uint q=i-d;
+    int bb=int(q/96000u);
+    if(bb<12||bb>=29)continue;
+    bool br=bb==23||bb==24;
+    uint per=br?12000u:6000u;
+    int st=int(q/per);
+    float at=L(q,per);
+    float f=F(float(tone(chord(bb),(st*5+st/16*3)%6)+(br?24:12)));
+    o+=sin(6.2831853*f*at+exp(-at*30.)*3.*O(f*2.,at))*exp(-at*(br?7.:14.))*min(at*500.,1.)*pow(.55,float(j))*.3*((j&1)==0?vec2(1.,.45):vec2(.45,1.))*(bb<16?.7:1.);
+  }
+  // pad: low and detuned at first, locking into the chord as order grows
+  float lt=L(i,192000u),g=ss(0.,8.,t)*min(lt*1.5,1.)*min((4.-lt)*4.,1.);
+  if(bar>=29){lt=t-58.;g=min(lt*8.,1.)*1.7*exp(-lt*.35);}
+  for(int v=0;v<3;v++){
+    float f=F(float(tone(ch,v)+(t<16.?0:12)))*(1.+(R(uint(v+bar/2*3))-.5)*.14*(1.-order)),c=1.2-.7*ss(16.,46.,t);
+    o+=vec2(W(f*.997,lt,c),W(f*1.003,lt,c))*g*.085*duck;
+  }
+  // droplets: random in time and pitch, gradually snapping to the grid
+  if(t<30.){
+    int e=int(t*4.);
+    for(int j=0;j<5;j++){
+      uint h=uint(e-j)*13u+5u;
+      float on=float(e-j)*.25+(R(h)-.5)*.45*(1.-order),dt=t-on,pan=R(h+4u);
+      if(dt<0.||R(h+1u)<.3)continue;
+      float f=F(mix(50.+R(h+3u)*48.,float(tone(ivec2(50,3),int(R(h+2u)*6.))+12),ss(2.,13.,on)));
+      o+=sin(6.2831853*f*(dt+.012*(1.-exp(-dt*60.))))*exp(-dt*11.)*min(dt*300.,1.)*(.3-.19*ss(14.,28.,t))*vec2(1.-pan,pan);
+    }
+  }
+  // opening wind, then risers into every section and thumps on arrival
+  o+=vec2(vn(t*600.),vn(t*600.+99.))*.15*(1.-ss(2.,14.,t));
+  for(int j=0;j<4;j++){
+    float dt=t-float[](16.,32.,50.,58.)[j],x=dt*(3000.+dt*300.);
+    if(dt<0.)o+=vec2(vn(x),vn(x+9.))*.17*exp(dt*1.2);
+    else o+=n*exp(-dt*3.)*.12+sin(6.2831853*(38.*dt-2.*exp(-dt*20.)))*exp(-dt*2.2)*.5;
+  }
+  o*=min(t*.7,1.)*(1.-ss(59.5,62.,t))*1.15;
+  return tanh(o);
+}
+
+// ---------------- physarum --------------------------------------------------
+void main(){
+  uint i=gl_GlobalInvocationID.x;
+  if(U.y==0.){ // ---- soundtrack
+    au[i]=song(i);
+    return;
+  }
+  if(i>=2073600u)return;
+  if(U.y==1.){ // ---- scatter agents, bake text distance field
+    ag[i]=vec4(R(i*4u)*1920.,R(i*4u+1u)*1080.,R(i*4u+2u)*6.2831853,float(i%3u));
+    tr[i]=vec4(0,0,0,txt((vec2(i%1920u,i/1920u)-vec2(960,540))/52.+vec2(14,3)));
+    tn[i]=tr[i];
+    return;
+  }
+  float order=ss(1.,15.,T);
+  float morph=ss(45.,48.,T);
+  bool burst=abs(T-46.)<.01; // the mandala bursts where the word begins
+  if(U.y==2.){ // ---- agents
+    if(i>=1048576u)return;
+    vec4 q=ag[i];
+    float sp=q.w,ang=q.z,f[3];
+    vec3 me=vec3(sp==0.,sp==1.,sp==2.)*3.-1.;
+    if(T>=24.&&T<32.)me+=(me.zxy+1.)*.5;
+    // sensor distance, sensor angle, turn angle, speed
+    vec4 mv=T<16.?vec4(mix(5.,20.,order),.45,.35,1):T<24.?vec4(34.+sp*5.,.32+sp*.06,.3,1.9):T<32.?vec4(15.+sp*3.,.65,.45,1.6):T<45.?vec4(17,.9,.75,1.3):vec4(7.+sp*2.,.55,.55,1.2);
+    for(int k=0;k<3;k++){
+      float a=ang+float(k-1)*mv.y;
+      vec4 s=tr[I(ivec2(q.xy+mv.x*vec2(cos(a),sin(a))))];
+      f[k]=dot(s.xyz,me)+morph*14.*max(0.,.9-s.w);
+    }
+    uint h=H(i*1973u+uint(T*60.+.5)*9277u);
+    if(f[1]<f[0]&&f[1]<f[2])ang+=R(h)<.5?mv.z:-mv.z;
+    else if(f[1]<max(f[0],f[2]))ang+=f[2]>f[0]?mv.z:-mv.z;
+    ang+=(R(h+1u)-.5)*mix(2.6,.12,order);
+    if(burst)ang=R(h+9u)*6.2831853;
+    q.z=ang;
+    q.xy=mod(q.xy+mv.w*(1.+.9*kick(T))*vec2(cos(ang),sin(ang)),vec2(Z));
+    float d=tr[I(ivec2(q.xy))].w;
+    // strays are re-seeded on the letters as MORPH forms
+    if(morph>0.&&d>.8&&R(h+2u)<.06*morph||burst){
+      vec2 x=vec2(R(h+3u),R(h+4u))*vec2(1500,340)+vec2(210,370);
+      if(tr[I(ivec2(x))].w<.2){q.xy=x;d=0.;}
+    }
+    ag[i]=q;
+    int c=I(ivec2(q.xy));
+    float dep=mix(1.,d<.45?1.2:.15,morph);
+    tr[c][int(sp)]=min(tr[c][int(sp)]+dep,14.);
+    return;
+  }
+  if(U.y==3.){ // ---- diffuse, decay, and grow six-fold symmetry
+    ivec2 p=ivec2(i%1920u,i/1920u);
+    vec3 s=vec3(0);
+    for(int y=-1;y<2;y++)for(int x=-1;x<2;x++)s+=tr[I(p+ivec2(x,y))].xyz;
+    s=mix(tr[i].xyz,s/9.,.6);
+    float sym=ss(32.,33.,T)*(1.-ss(45.,46.,T));
+    if(sym>0.){
+      vec2 c=vec2(p)-vec2(960,540);
+      float e=ss(500.,760.,length(c));
+      s=mix(s,tr[I(ivec2(mat2(.5,.866,-.866,.5)*c+vec2(960.5,540.5)))].xyz,.22*sym*(1.-e))*(1.-.08*sym*e);
+    }
+    tn[i]=vec4(s*mix(.86,.93,order)*(burst?.2:1.)*(1.-.09*morph*ss(.35,1.6,tr[i].w)),tr[i].w);
+    return;
+  }
+  tr[i]=tn[i];
+}

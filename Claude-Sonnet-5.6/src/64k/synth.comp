@@ -1,0 +1,354 @@
+// The score, one stereo sample per invocation: xy dry, zw reverb send.
+// 128 BPM, D minor, resolving to D major.  34 bars.
+// keep loops as loops: the score compiles in a fraction of the time
+#pragma optionNV(unroll none)
+layout(local_size_x=256)in;
+#define SR 48000.
+#define S16 .1171875
+
+// chords: Dm Bb F C Gm A Eb D
+const ivec4 V[8]=ivec4[](ivec4(50,57,62,65),ivec4(46,53,58,62),ivec4(53,57,60,65),ivec4(48,55,60,64),
+                         ivec4(55,58,62,67),ivec4(45,57,61,64),ivec4(51,58,63,67),ivec4(50,57,62,66));
+const int CH[34]=int[](0,0,0,0, 0,0,1,3, 0,1,2,3, 0,1,4,5,0,5, 4,0,6,5, 0,1,2,3, 4,1,3,5, 7,7,7,7);
+// melodies, one entry per sixteenth (0: the previous note rings on)
+const int ML[288]=int[](
+  // the hook
+  69,0,0,74,0,0,77,0,76,0,0,0,74,0,0,0, 77,0,0,0,0,0,74,0,70,0,0,0,72,0,0,0,
+  72,0,0,77,0,0,81,0,79,0,0,0,77,0,0,0, 79,0,0,0,0,0,76,0,72,0,0,0,74,0,76,0,
+  // among the forms
+  81,0,0,0,77,0,74,0,0,0,77,0,76,0,74,0, 74,0,0,70,0,0,74,0,77,0,0,0,0,0,0,0,
+  79,0,0,0,74,0,70,0,0,0,74,0,79,0,81,0, 81,0,0,0,0,0,0,0,76,0,73,0,76,0,81,0,
+  86,0,0,0,81,0,77,0,74,0,0,0,77,0,81,0, 85,0,0,0,81,0,0,0,76,0,0,0,73,0,76,0,
+  // at the event horizon (piano)
+  74,0,0,0,0,0,0,0,70,0,0,0,69,0,0,0, 69,0,0,0,0,0,0,0,65,0,0,0,62,0,0,0,
+  70,0,0,0,0,0,0,0,67,0,0,0,70,0,0,0, 73,0,0,0,0,0,0,0,76,0,0,0,81,0,0,0,
+  // order
+  74,0,0,0,79,0,0,0,82,0,0,0,81,0,0,0, 77,0,0,0,0,0,0,0,74,0,0,0,77,0,0,0,
+  79,0,0,0,84,0,0,0,0,0,0,0,82,0,0,0, 81,0,0,0,0,0,0,0,0,0,0,0,85,0,0,0);
+
+float F(float m){return 440.*exp2((m-69.)/12.);}
+float S(float x){return sin(TAU*fract(x));}
+float rn(uint i){return hf(i)*2.-1.;}
+float vn(float x,uint seed){
+  float i=floor(x),f=x-i;
+  return mix(rn(uint(i)+seed),rn(uint(i)+seed+1u),f*f*(3.-2.*f));
+}
+vec2 pan(float p){return vec2(cos(p*PI*.5),sin(p*PI*.5));}
+void add(inout vec4 o,vec2 v,float rev){o.xy+=v;o.zw+=v*rev;}
+
+// ------------------------------------------------------------- voices ----
+// band-limited sawtooth through a two-pole low-pass at cutoff fc
+float saw(float phase,float f,float fc){
+  float s=0.;
+  int n=int(clamp(min(fc*2.5,15000.)/f,1.,30.));
+  for(int h=1;h<=n;h++){
+    float x=f*float(h)/fc;
+    s+=sin(TAU*fract(phase*float(h)))/(float(h)*sqrt(1.+x*x*x*x));
+  }
+  return s*.6;
+}
+// five detuned saws across the stereo field
+vec2 superSaw(float f,float t,float fc,uint seed){
+  vec2 s=vec2(0);
+  for(int v=0;v<5;v++)
+    s+=saw(fract(f*(1.+float(v-2)*.0062)*t+hf(seed+uint(v))),f,fc)*pan(.5+float(v-2)*.2);
+  return s*.5;
+}
+vec2 choir(float f,float t,float open){
+  vec2 s=vec2(0);
+  for(int c=0;c<2;c++){
+    float g=f*(c==0?.996:1.004),ph=fract(g*t+g*.0011*S(t*(4.7+float(c)*.6)));
+    for(int h=1;h<13;h++){
+      float x=g*float(h);
+      float a=exp(-pow((x-620.)/160.,2.))+.55*exp(-pow((x-1060.)/190.,2.))+open*.3*exp(-pow((x-2700.)/450.,2.))+.25/float(h*h);
+      s[c]+=a*S(ph*float(h));
+    }
+  }
+  return s;
+}
+float piano(float f,float t){
+  if(t<0.||t>4.)return 0.;
+  float s=0.;
+  for(int h=1;h<9;h++){
+    float x=float(h);
+    s+=S(f*x*sqrt(1.+.0004*x*x)*t)*exp(-t*(.9+.55*x))/pow(x,1.25);
+  }
+  return s*min(t*500.,1.)+vn(t*5000.,31u)*exp(-t*120.)*.12;
+}
+float kick(float t){
+  if(t<0.)return 0.;
+  float x=S(50.*t+3.1*(1.-exp(-t*34.)))*exp(-t*5.5)*min(t*1500.,1.);
+  return tanh(x*1.8)*.9+vn(t*9000.,41u)*exp(-t*300.)*.35;
+}
+float boom(float t){return t<0.?0.:S(31.*t+2.4*(1.-exp(-t*8.)))*exp(-t*1.2)*min(t*300.,1.);}
+vec2 crash(float t,uint i){
+  if(t<0.||t>3.5)return vec2(0);
+  float m=0.;
+  const float R[6]=float[](3137.,3911.,4729.,5483.,6871.,8317.);
+  for(int k=0;k<6;k++)m+=sign(S(R[k]*t+float(k)*.37*S(R[k]*.618*t)));
+  vec2 nz=vec2(rn(i)-rn(i-1u),rn(i+5u)-rn(i+4u));
+  return (nz*.55+m*.05)*exp(-t*1.7)*min(t*800.,1.);
+}
+// noise that brightens into an impact between times a and b
+vec2 riser(float t,float a,float b){
+  if(t<a||t>b)return vec2(0);
+  float u=(t-a)/(b-a),rate=400.+9000.*u*u;
+  vec2 nz=vec2(vn(t*rate,51u)-vn(t*rate*.13,53u),vn(t*rate,57u)-vn(t*rate*.13,59u));
+  return (nz*u*u*u*.9+S(F(62.)*(t-a)+F(50.)*(b-a)*u*u*u*.5)*u*u*.12)*min((b-t)*90.,1.);
+}
+// latest note of a melody at sixteenth `step`, and the seconds since it began
+vec2 tune(int first,int len,int pos,float e){
+  for(int k=0;k<16&&k<=pos;k++){
+    int m=ML[first+(pos-k)%len];
+    if(m>0)return vec2(float(m),float(k)*S16+e);
+  }
+  return vec2(0,9);
+}
+// the lead synthesiser: one note, tn seconds after its onset
+vec2 leadVoice(float f,float tn){
+  float ph=f*tn+f*.0007*S(tn*5.6)*ss(.12,.4,tn),fc=1700.+4200.*exp(-tn*4.);
+  vec2 s=saw(fract(ph),f,fc)*vec2(.7)+saw(fract(ph*1.006),f,fc)*vec2(.8,.25)+saw(fract(ph*.994),f,fc)*vec2(.25,.8);
+  return (s+S(ph*.5)*.2)*min(tn*250.,1.)*(.55+.45*exp(-tn*5.));
+}
+// a tune, t seconds after section start; notes overlap by a short release
+vec2 lead(int first,int len,float t,float shift){
+  if(t<0.)return vec2(0);
+  int pos=int(t/S16);
+  vec2 s=vec2(0);
+  float gain=1.;
+  for(int pass=0;pass<2;pass++){                       // the note, then the one it left
+    vec2 n=tune(first,len,pos,t-float(pos)*S16);
+    if(n.x>0.)s+=leadVoice(F(n.x+shift),n.y)*gain;
+    pos=int((t-n.y)/S16+.5)-1;
+    if(n.y>=.015||pos<0)break;
+    gain=1.-n.y/.015;
+  }
+  return s;
+}
+
+// --------------------------------------------------------------- score ----
+vec4 song(uint i){
+  float t=float(i)/SR;
+  int bar=min(int(t/BAR),33),gs=int(t/S16),st=gs%16;
+  float tb=t-float(bar)*BAR,e=t-float(gs)*S16,q=mod(tb,BEAT);
+  int beat=int(tb/BEAT);
+  float n=rn(i),hp=(n-rn(i-1u))*.5;
+  vec4 o=vec4(0);
+  bool drums=bar>=8&&bar<18||bar>=22&&bar<30;
+  float duck=drums?1.-.68*exp(-q*7.)*min(q*160.,1.):1.;
+
+  // ---- static: hiss, tuning whistles, crackle, the drone ---------------
+  if(t<11.){
+    float g=ss(0.,.7,t)*(1.-ss(7.5,A_DUST+BAR,t));       // swallowed by the burst
+    float gate=.75+.45*vn(t*6.,3u)+.5*step(.55,vn(t*2.6,5u));
+    add(o,vec2(vn(t*11000.,1u)-vn(t*2300.,7u),vn(t*11000.,2u)-vn(t*2300.,9u))*.13*g*gate,.05);
+    float tune1=vn(t*.9,11u),tune2=vn(t*1.7,23u);
+    add(o,pan(.5+.45*vn(t*.6,13u))*S(1180.*t+260.*tune1+9.*S(t*5.3))*.022*g*ss(.0,.6,vn(t*2.1,17u)),.35);
+    add(o,pan(.5-.45*vn(t*.5,19u))*S(2470.*t+420.*tune2)*.012*g*ss(.1,.7,vn(t*3.3,29u)),.35);
+    uint cell=uint(t*170.);
+    if(hf(cell+99u)<.05)add(o,pan(hf(cell))*hp*exp(-fract(t*170.)*9.)*.7*g,.25);
+  }
+  {
+    float g=ss(.5,6.,t)*(1.-ss(14.95,15.,t));
+    if(g>0.){
+      vec2 d=vec2(S(36.7*t)+.45*S(55.1*t)+.2*S(73.5*t),S(36.9*t)+.45*S(54.9*t)+.2*S(73.3*t));
+      add(o,d*g*.09*(1.+.3*S(t*.27)),.2);
+    }
+  }
+  // signals: each a step higher, as the figures gain sides
+  for(int k=0;k<8;k++){
+    float dt=t-BLIP[k];
+    if(dt<0.||dt>2.)continue;
+    const int NOTE[8]=int[](74,81,86,88,89,93,96,98);
+    float f=F(float(NOTE[k]));
+    add(o,pan(.5+.3*sin(float(k)*2.4))*(S(f*dt+.3*S(f*2.*dt)*exp(-dt*20.))+.3*S(f*1.5*dt))*exp(-dt*11.)*min(dt*900.,1.)*.16,1.3);
+  }
+  // heartbeat
+  if(bar>=2&&bar<6){
+    float h=mod(t,BEAT*2.);
+    add(o,vec2(boom(h)*exp(-h*7.)+boom(h-.21)*exp(-max(h-.21,0.)*9.)*.6)*.55*ss(3.75,7.,t),.1);
+  }
+
+  // ---- rhythm ------------------------------------------------------------
+  if(drums||bar==6||bar==7){
+    bool fill=(bar==17||bar==29)&&beat>=2;
+    if(!fill)add(o,vec2(kick(q))*(bar<8?.22+.03*float(beat):.4)*(1.-ss(.43,.468,q)),.03);
+    float open=mod(t+BEAT*.5,BEAT);
+    add(o,pan(.62)*hp*exp(-e*(st%4==2?30.:110.))*(st%2==0?.19:.12)*(bar<8?.5:1.),.12);
+    if(bar>=8){
+      add(o,pan(.4)*(vn(t*9500.,61u)-vn(t*6000.,67u))*exp(-open*16.)*step(open,BEAT*.45)*.22,.15);
+      if((beat&1)==1){
+        float env=q<.033?exp(-mod(q,.011)*350.):exp(-(q-.033)*19.);
+        add(o,vec2(vn(t*5200.,71u)-vn(t*1300.,73u),vn(t*5200.,79u)-vn(t*1300.,83u))*env*.36*(fill?0.:1.),.35);
+      }
+    }
+    if(fill){
+      float roll=mod(tb,beat==3?S16*.5:S16),u=(tb-BEAT*2.)/(BEAT*2.);
+      add(o,pan(.5+.2*sin(tb*40.))*((vn(t*7000.,89u)-vn(t*900.,97u))*exp(-roll*30.)+S(190.*roll)*exp(-roll*35.)*.5)*(.1+.3*u),.3);
+    }
+    if(bar>=12&&bar!=17)add(o,pan(.3)*(rn(i+9u)-rn(i+8u))*sin(PI*e/S16)*(st%4==2?.05:.025),.1);
+    // a soft ride through the ordered part
+    if(bar>=26)add(o,pan(.68)*(S(5200.*e+.6*S(3100.*e))+hp)*exp(-e*26.)*(st%4==0?.022:.035)*(st%2==0?1.:0.),.3);
+  }
+  // rolling bass between the kicks
+  if(drums&&st%4!=0){
+    float m=float(V[CH[bar]].x-12+(st%4==3&&(bar&1)==1?12:0));
+    float f=F(m),env=min(e*700.,1.)*(1.-ss(.085,.116,e));
+    float v=saw(fract(f*e),f,320.+2400.*exp(-e*24.))+.35*S(f*e);
+    add(o,vec2(tanh(v*1.6))*env*.16*(.35+.65*duck),.02);
+  }
+
+  // ---- pads: five-saw chords, filter opening with the story ----------------
+  for(int k=0;k<2;k++){
+    int b=bar-k;
+    if(b<4)continue;
+    if(b>30)b=30;
+    float tc=t-float(b)*BAR;
+    if(k==1&&(tc>BAR+.3||bar>30))continue;
+    float env=min(tc/(b==18?1.5:.05),1.)*(b==30?1.:1.-ss(BAR-.03,BAR+.28,tc));
+    float fc=b<8?260.*exp2(ss(7.5,15.,t)*3.):b<18?2300.:b<22?650.+900.*ss(37.5,41.,t):b<30?2900.:2200.-1500.*ss(57.,62.,t);
+    float level=b<8?.07*ss(7.5,10.,t):b<18?.1:b<22?.075:b<30?.1:.085;
+    ivec4 c=V[CH[b]];
+    for(int v=0;v<4;v++)add(o,superSaw(F(float(c[v])),tc,fc,uint(v*9+b))*env*level*duck,.5);
+  }
+
+  // ---- arpeggio with ping-pong echoes ------------------------------------
+  for(int k=0;k<16;k++){
+    int echo=k/4,age=k%4,w=gs-echo*3-age,b=w/16;
+    if(w<0||b<5||b>=30||b>=18&&b<22)continue;
+    int j=w%8;
+    if(b>=26)j=j<5?j:8-j;
+    int m=V[CH[b]][j%4]+12+12*(j/4);
+    float tn=e+float(age)*S16,f=F(float(m));
+    float fc=(b<8?400.+900.*ss(9.,15.,t):700.)+4200.*exp(-tn*22.);
+    float level=(b<8?.11*ss(9.,12.,t):b<12?.08:.15)*pow(.52,float(echo));
+    add(o,pan(echo%2==0?.22:.78)*saw(fract(f*tn),f,fc)*exp(-tn*10.)*min(tn*900.,1.)*(1.-ss(.4,.468,tn))*level*(.5+.5*duck),.35);
+  }
+
+  // ---- lead: the hook, among the forms, the word, order --------------------
+  if(bar>=8&&bar<30&&(bar<18||bar>=22)){
+    // fade the last note of each section instead of cutting it
+    float level=(.5+.5*duck)*.21*min(1.,min(min(abs(t-A_FORMS),abs(t-A_HOLE)),min(abs(t-A_ORDER),abs(t-A_ONE)))*60.);
+    if(bar>=12&&bar<18)level*=.9;
+    int first=bar<12?0:bar<18?64:bar<26?0:224,len=bar>=12&&bar<18?96:64;
+    float t0=bar<12?A_GALAXY:bar<18?A_FORMS:bar<26?A_WORD:A_ORDER;
+    float oct=bar<22?0.:bar<26?12.:-12.;
+    for(int v=0;v<3;v++){                              // voice, echo, octave
+      if(v==2&&oct==0.)break;
+      vec2 x=lead(first,len,t-t0-(v==1?3.*S16:0.),v==2?oct:0.);
+      add(o,(v==0?x:v==1?x.yx*.3:x*(oct>0.?.35:.45))*level,bar<22?.4:bar<26?.45:.5);
+    }
+  }
+  // a stab for every new form
+  for(int k=0;k<6;k++){
+    float dt=t-(A_FORMS+float(k)*BAR);
+    if(dt<0.||dt>1.5)continue;
+    ivec4 c=V[CH[12+k]];
+    for(int j=0;j<2;j++)
+      add(o,superSaw(F(float(c[2+j]+12)),dt,900.+7000.*exp(-dt*9.),uint(7+10*j))*exp(-dt*5.)*min(dt*300.,1.)*.14,.7);
+  }
+  // a chord for every letter of the word, climbing
+  for(int k=0;k<5;k++){
+    float dt=t-(A_WORD+BEAT*float(k+1));
+    if(dt<0.||dt>2.5)continue;
+    const int UP[7]=int[](62,65,69,74,77,81,86);
+    float f=F(float(UP[k]));
+    for(int j=0;j<2;j++)
+      add(o,superSaw(F(float(UP[k+2*j])),dt,800.+8000.*exp(-dt*7.),uint(3+10*j))*exp(-dt*4.5)*min(dt*300.,1.)*.19,.8);
+    add(o,pan(.2+.15*float(k))*(S(f*4.*dt)+.6*S(f*5.404*dt))*exp(-dt*7.)*.07,.8);
+  }
+
+  // ---- the event horizon: piano, falling time -------------------------------
+  if(bar>=18&&bar<23){
+    float ts=t-A_HOLE;
+    int pos=int(ts/S16);
+    for(int k=0;k<40;k++){
+      int s=pos-k;
+      if(s<0)break;
+      int m=s<64?ML[160+s]:0;
+      if(m>0){
+        float dt=ts-float(s)*S16;
+        for(int j=0;j<2;j++)add(o,pan(.5+.02*float(m-72))*piano(F(float(m-12*j)),dt)*(j==0?.2:.1),.75);
+      }
+      // left hand: the chord, rolled in eighths
+      if(s<64&&s%2==0){
+        int b=18+s/16,j=(s/2)%8;
+        float dt=ts-float(s)*S16;
+        if(dt<1.2)add(o,pan(.35)*piano(F(float(V[CH[b]][j<4?j:7-j]-(j<1?12:0))),dt)*.05,.6);
+        if(dt<1.&&s%6==2){
+          float f=F(float(V[CH[b]][(s/6)%4]+36));
+          add(o,pan(hf(uint(s)))*(S(f*dt)+.3*S(f*2.76*dt))*exp(-dt*6.)*min(dt*400.,1.)*.022,1.2);
+        }
+      }
+    }
+    // a clock that slows as the horizon nears
+    for(int k=0;k<14;k++){
+      float at=A_HOLE+float(k)*.36+float(k*k)*.0125,dt=t-at;
+      if(dt>0.&&dt<.2)add(o,pan(k%2==0?.3:.7)*(S(2350.*dt)+hp)*exp(-dt*130.)*.11*step(at,A_WORD-.9),.55);
+    }
+    // the hole itself
+    float g=ss(33.75,36.,t)*(1.-ss(A_WORD-.2,A_WORD-.12,t))*step(t,A_WORD);
+    add(o,vec2(S(36.7*ts)+vn(ts*90.,101u)*.7,S(36.9*ts)+vn(ts*87.,103u)*.7)*g*.13*(1.+ss(39.,41.,t)),.15);
+    // snare roll through the last bar, twice as fast at the end
+    if(t>39.375&&t<A_WORD-.12){
+      float u=(t-39.375)/1.755,roll=mod(t,t<40.3125?S16:S16*.5);
+      add(o,pan(.5+.3*sin(t*23.))*((vn(t*7000.,107u)-vn(t*900.,109u))*exp(-roll*34.)+S(200.*roll)*exp(-roll*40.)*.4)*u*u*.33,.3);
+    }
+  }
+
+  // ---- choir ------------------------------------------------------------------
+  if(bar>=18){
+    for(int k=0;k<2;k++){
+      int b=bar-k;
+      if(b<18)continue;
+      if(b>30)b=30;
+      float tc=t-float(b)*BAR;
+      if(k==1&&(tc>BAR+.5||bar>30))continue;
+      float env=min(tc/(b==18?2.:.5),1.)*(b==30?1.:1.-ss(BAR,BAR+.5,tc));
+      float level=b<22?.024:b<26?.034:b<30?.05:.055,br=ss(41.,56.,t);
+      ivec4 c=V[CH[b]];
+      vec2 v=vec2(0);
+      for(int j=1;j<4;j++)v+=choir(F(float(c[j]+12)),tc,j==2?.5:br);
+      add(o,v*env*level*duck*(1.-ss(59.,62.5,t)*.7),.7);
+    }
+  }
+
+  // ---- the last chord and the answer to the signal ------------------------
+  if(t>A_ONE){
+    float dt=t-A_ONE;
+    const int SEMI[9]=int[](38,45,50,57,62,66,69,74,78);
+    for(int k=0;k<9;k++)add(o,pan(.15+.09*float(k))*piano(F(float(SEMI[k])),dt-float(k)*.07)*.13,.8);
+    for(int k=0;k<2;k++){
+      float v=t-(k==0?57.1875:59.0625);
+      if(v<0.)continue;
+      float f=F(k==0?86.:98.);
+      add(o,pan(k==0?.3:.7)*(S(f*v)+.3*S(f*1.5*v))*exp(-v*3.5)*min(v*600.,1.)*.14,1.4);
+    }
+  }
+
+  // ---- impacts, crashes, risers ----------------------------------------------
+  const float HIT[7]=float[](A_DUST+BAR,A_GALAXY,A_FORMS,A_HOLE,A_WORD,A_ORDER,A_ONE);
+  const float FORCE[7]=float[](.65,1.,.45,.8,1.15,.6,.75);
+  for(int k=0;k<7;k++){
+    float dt=t-HIT[k];
+    if(dt<0.||dt>3.5)continue;
+    add(o,vec2(boom(dt))*.45*FORCE[k],.2);
+    add(o,crash(dt,i)*.2*FORCE[k],.5);
+  }
+  add(o,riser(t,A_DUST,A_DUST+BAR)*.2,.35);
+  add(o,riser(t,11.25,A_GALAXY)*.22,.35);
+  add(o,riser(t,A_FORMS-.9,A_FORMS)*.1,.35);
+  add(o,riser(t,31.875,A_HOLE)*.14,.35);
+  add(o,riser(t,37.5,A_WORD-.12)*.26,.3);
+  add(o,riser(t,46.875,A_ORDER)*.14,.35);
+  add(o,riser(t,54.375,A_ONE)*.16,.35);
+
+  // the breath before the burst, fade in and out
+  o*=1.-.97*ss(A_WORD-.13,A_WORD-.1,t)*step(t,A_WORD);
+  return o*min(t*20.,1.)*(1.-ss(61.2,62.9,t));
+}
+
+void main(){
+  uint i=gl_GlobalInvocationID.x;
+  snd[i]=song(i);
+}

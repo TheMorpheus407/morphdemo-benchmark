@@ -1,0 +1,560 @@
+// MORPH/16k ray marcher, one invocation per pixel of the 1920x1080 HDR buffer.
+// Scenes in order of time: melt, crystal, lattice, finale (diamond and word).
+layout(local_size_x=8,local_size_y=8) in;
+
+// ---------------------------------------------------------------- basics ----
+float h31(vec3 p){p=fract(p*.3183099+.1);p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
+float noise(vec3 x){
+  vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);
+  return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+vec3(1,1,1)),f.x),f.y),f.z);
+}
+float fbm(vec3 p){float a=.5,s=0.;for(int i=0;i<4;i++){s+=a*noise(p);p=p*2.03+1.7;a*=.5;}return s;}
+float beat(float k){return exp(-mod(T,BT)*k);}
+float seg3(vec3 p,vec3 a,vec3 b){p-=a;b-=a;return length(p-b*clamp(dot(p,b)/dot(b,b),0.,1.));}
+mat3 look(vec3 ro,vec3 ta,float roll){
+  vec3 f=normalize(ta-ro),r=normalize(cross(f,vec3(sin(roll),cos(roll),0)));
+  return mat3(r,cross(r,f),f);
+}
+// Normals sum four taps in a loop whose length the compiler cannot know, so it
+// keeps one copy of each distance function (short compile times).
+#define TAPS (4+min(int(U.y),0))
+vec3 tap(int i){return vec3(((i+3)>>1)&1,(i>>1)&1,i&1)*2.-1.;}
+// incandescence: 0 black, .5 deep orange, 1 white hot
+vec3 glow(float t){t=max(t,0.);return vec3(1.,.23,.03)*pow(t,2.5)*3.2+vec3(1.,.72,.34)*pow(t,7.)*5.;}
+
+vec3 tint=vec3(.3,.45,1.);  // colour of the studio, set per scene
+float fire=0.;               // small coloured lamps that make the diamond sparkle
+vec3 env(vec3 d){
+  vec3 c=mix(vec3(.004,.005,.01),tint*.14,exp(-abs(d.y+.15)*3.5));
+  c+=vec3(5.,4.4,3.6)*ss(.93,.985,dot(d,normalize(vec3(.5,.65,-.55))));
+  c+=tint*3.*ss(.82,.99,dot(d,normalize(vec3(-.9,.1,.35))));
+  c+=vec3(2.,2.3,2.8)*ss(.965,.99,dot(d,normalize(vec3(.1,.95,.3))));
+  c+=tint*1.6*ss(.06,0.,abs(dot(d,normalize(vec3(.8,0,.6)))))*ss(0.,.6,d.y);
+  c+=vec3(1.3,1.1,.9)*ss(.035,0.,abs(d.y-.32))*ss(.35,.95,d.z);
+  c+=tint*ss(.025,0.,abs(d.y+.45))*ss(-.2,.9,-d.z);
+  if(fire>0.)for(int k=0;k<14;k++){
+    vec3 l=normalize(vec3(hf(uint(k)*3u+5u),hf(uint(k)*3u+6u)*.8,hf(uint(k)*3u+7u))-vec3(.5,.3,.5));
+    c+=(.6+.4*cos(vec3(0,2,4)+float(k)*1.7))*pow(max(dot(d,l),0.),600.)*9.*fire;
+  }
+  return c;
+}
+
+// ================================================================ melt ======
+vec2 plates(vec2 p){          // voronoi F1,F2 of the drifting crust
+  vec2 i=floor(p),f=fract(p),r=vec2(8);
+  for(int y=-1;y<2;y++)for(int x=-1;x<2;x++){
+    vec2 g=vec2(x,y),o=vec2(h31(vec3(i+g,1)),h31(vec3(i+g,7)));
+    float d=length(g+.5+.42*sin(T*.45+TAU*o)-f);
+    if(d<r.x)r=vec2(d,r.x);else if(d<r.y)r.y=d;
+  }
+  return r;
+}
+const vec3 DROP=vec3(0,0,-5.5);
+float lavaH(vec2 p){
+  vec2 w=vec2(noise(vec3(p*.5,T*.15)),noise(vec3(p*.5+7.3,T*.15)));
+  float h=noise(vec3(p*.7+w*1.5,T*.18))*.55+noise(vec3(p*1.9+w,T*.4))*.16+noise(vec3(p*5.,T*.7))*.025;
+  float g=ss(9.,15.,T);                 // the melt gathers into a rising drop
+  vec2 q=p-DROP.xz;
+  return h-.45+g*g*g*1.9*exp(-dot(q,q)*1.3)-g*.3*exp(-dot(q,q)*.12);
+}
+vec3 sceneMelt(vec3 ro,vec3 rd){
+  float t=.05,th=-1.;
+  for(int i=0;i<150;i++){
+    vec3 p=ro+rd*t;
+    float d=p.y-lavaH(p.xz);
+    if(d<.0015*t){th=t;break;}
+    t+=d*.42+.0015*t;
+    if(t>30.||p.y>2.5&&rd.y>0.)break;
+  }
+  float wake=ss(.3,7.,T);
+  vec3 sky=vec3(.012,.004,.003)+vec3(.32,.065,.012)*exp(-max(rd.y,0.)*9.)*wake;
+  sky+=vec3(.1,.035,.02)*ss(.45,.9,fbm(rd*3.+vec3(0,-T*.09,T*.04)))*wake;
+  vec3 c=sky;
+  if(th>0.){
+    vec3 p=ro+rd*th;
+    float e=.004+.002*th;
+    vec3 n=vec3(0,2.*e,0);
+    for(int i=0;i<TAPS;i++){
+      vec2 o=vec2(i/2==0,i/2==1)*float(1-2*(i&1));
+      n.xz-=o*lavaH(p.xz+o*e);
+    }
+    n=normalize(n);
+    n=normalize(n+(vec3(noise(p*23.),noise(p*23.+5.),noise(p*23.+9.))-.5)*.35);
+    vec2 w=vec2(noise(vec3(p.xz*1.3,T*.2)),noise(vec3(p.xz*1.3+4.,T*.2)));
+    vec2 v=plates(p.xz*1.6+w*1.4+vec2(0,T*.12));
+    float edge=exp(-(v.y-v.x)*11.);
+    vec2 q=p.xz-DROP.xz;
+    float temp=.08+edge*.62+.34*ss(.56,.82,noise(vec3(p.xz*.55,T*.22)))+.12*noise(p*9.+vec3(0,T,0));
+    temp+=ss(10.,15.,T)*.3*exp(-dot(q,q)*.8);
+    temp*=.12+.88*wake*(.93+.07*sin(T*2.+p.x*3.));
+    temp*=1.+.12*beat(5.)*ss(5.,8.,T);
+    temp=min(temp,.92);
+    float crust=1.-ss(.36,.62,temp);
+    vec3 rock=vec3(.012,.01,.011)*(1.+1.6*ss(.6,.8,noise(p*31.)));
+    float fr=pow(1.-max(dot(n,-rd),0.),5.);
+    c=mix(glow(temp),rock+vec3(.34,.1,.035)*(.015+.45*fr)*wake,crust);
+    c+=glow(.55)*edge*crust*.25*wake;
+    c=mix(c,sky,ss(8.,28.,th));
+  }
+  // sparks: short ballistic streaks
+  for(int i=0;i<90;i++){
+    float per=1.1+hf(uint(i))*1.9,a=T+hf(uint(i+200))*per,age=fract(a/per)*per;
+    uint s=hu(uint(i*977+int(a/per)*131));
+    vec3 o=vec3((hf(s)-.5)*8.,-.25,.5-hf(s+1u)*11.);
+    if(hf(s+5u)<ss(9.,13.,T)*.7)o=DROP+vec3(hf(s)-.5,.3,hf(s+1u)-.5);
+    vec3 v=vec3((hf(s+2u)-.5)*1.4,.9+hf(s+3u)*2.3,(hf(s+4u)-.5)*1.4);
+    vec3 a0=o+v*age-vec3(0,1.2*age*age,0),a1=a0-(v-vec3(0,2.4*age,0))*.035;
+    vec3 m=(a0+a1)*.5-ro;
+    float pr=dot(m,rd);
+    if(pr<0.||th>0.&&pr>th)continue;
+    // distance between the streak segment and the ray
+    vec3 ab=a1-a0,ap=ro-a0;
+    float x=clamp((dot(ap,ab)-dot(ap,rd)*dot(ab,rd))/max(dot(ab,ab)-dot(ab,rd)*dot(ab,rd),1e-5),0.,1.);
+    vec3 cp=a0+ab*x-ro;
+    float dist=length(cp-rd*dot(cp,rd));
+    float big=hf(s+6u);
+    c+=glow(.62+.34*hf(s+7u))*exp(-dist*dist*(6.e5-5.e5*big)/(pr*pr+4.))*(1.-age/per)*(.4+2.4*big*big);
+  }
+  return c;
+}
+
+// ================================================================ crystal ===
+vec4 CA[32],CB[32];   // axis + apex distance, side vector + radius
+vec3 symAxis(int i){  // 12 icosahedron vertices, then the 20 face directions
+  if(i<12){
+    vec3 v=vec3(0,(i&1)*2-1,float((i&2)-1)*PHI);
+    return normalize(i<4?v:i<8?v.yzx:v.zxy);
+  }
+  i-=12;
+  if(i<8)return normalize(vec3((i&1)*2-1,(i&2)-1,((i&4)>>1)-1));
+  i-=8;
+  vec3 v=vec3(0,float((i&1)*2-1)/PHI,float((i&2)-1)*PHI);
+  return normalize(i<4?v:i<8?v.yzx:v.zxy);
+}
+void setupCrystals(){
+  float order=ss(21.5,27.,T);
+  for(int i=0;i<32;i++){
+    uint s=uint(i)*7u+3u;
+    float z=hf(s)*2.-1.,a=hf(s+1u)*TAU;
+    vec3 d=normalize(mix(vec3(sqrt(1.-z*z)*vec2(cos(a),sin(a)),z),symAxis(i),order)+1e-3);
+    float born=17.5+float(((i*13+5)%32)/2)*BT;      // two per beat
+    float x=clamp((T-born)*3.,0.,1.),g=x*x*(3.-2.*x)+.22*sin(x*PI);
+    float len=mix(.3+hf(s+2u)*.9,i<12?1.2:.62,order);
+    float rad=mix(.06+hf(s+3u)*.11,i<12?.17:.12,order);
+    CA[i]=vec4(d,.75+len*g*(1.+.03*beat(9.)));
+    CB[i]=vec4(normalize(cross(d,abs(d.y)<.9?vec3(0,1,0):vec3(1,0,0))),rad*min(g*1.5,1.));
+  }
+}
+float mapB(vec3 p){
+  float bound=length(p)-2.3;
+  if(bound>.2)return bound;
+  float d=length(p)-.86;
+  if(T<22.)d+=(1.-ss(16.,22.,T))*(noise(p*3.+vec3(0,T*1.5,0))-.5)*.45;
+  vec3 a=abs(p);
+  float dod=max(max(dot(a,vec3(0,.85065,.52573)),dot(a,vec3(.52573,0,.85065))),dot(a,vec3(.85065,.52573,0)))-.82;
+  d=mix(d,dod,ss(17.,22.,T));
+  for(int i=0;i<32;i++){
+    float h=dot(p,CA[i].xyz);
+    if(h<.3||CB[i].w<=0.)continue;
+    vec2 q=abs(vec2(dot(p,CB[i].xyz),dot(p,cross(CA[i].xyz,CB[i].xyz))));
+    float hx=max(q.x*.866+q.y*.5,q.y);
+    d=min(d,max(hx-CB[i].w,(h-CA[i].w)*.55+hx*.83));
+  }
+  return d;
+}
+vec3 nB(vec3 p){
+  vec3 n=vec3(0);
+  for(int i=0;i<TAPS;i++)n+=tap(i)*mapB(p+tap(i)*.002);
+  return normalize(n);
+}
+vec3 sceneCrystal(vec3 ro,vec3 rd,out float depth){
+  float cool=ss(15.3,23.,T);
+  tint=mix(vec3(1.,.36,.1),vec3(.22,.45,1.),cool);
+  vec3 bg=env(rd)*.05+tint*(.004+.06*pow(max(dot(rd,-normalize(ro)),0.),14.));
+  // drifting mineral dust
+  for(int i=0;i<60;i++){
+    uint s=uint(i)*11u+901u;
+    vec3 q=(vec3(hf(s),hf(s+1u),hf(s+2u))-.5)*9.+vec3(sin(T*.3+float(i)),T*.09*(hf(s+3u)-.5),cos(T*.21+float(i)))*.6-ro;
+    float pr=dot(q,rd);
+    if(pr>0.){float ds=length(q-rd*pr)/pr;bg+=tint*exp(-ds*ds*3.e5)*(.3+.7*beat(6.));}
+  }
+  setupCrystals();
+  depth=9.;
+  vec3 c=bg;
+  float b=dot(ro,rd),disc=b*b-dot(ro,ro)+6.25;
+  if(disc>0.){
+    float t=max(-b-sqrt(disc),0.),tmax=-b+sqrt(disc),d=1.;
+    for(int i=0;i<110&&t<tmax;i++){
+      d=mapB(ro+rd*t);
+      if(d<.0012)break;
+      t+=d*.85;
+    }
+    if(d<.003){
+      vec3 p=ro+rd*t,n=nB(p);
+      depth=t;
+      float fr=.04+.96*pow(1.-clamp(dot(-rd,n),0.,1.),5.);
+      vec3 refl=env(reflect(rd,n));
+      // march through the gem to the exit point
+      vec3 r1=refract(rd,n,.658);
+      float s=.02,core=0.;
+      for(int i=0;i<40;i++){
+        vec3 q=p+r1*s;
+        float e=-mapB(q);
+        core+=exp(-dot(q,q)*3.5)*max(e,.02);
+        if(e<.0012)break;
+        s+=max(e*.9,.012);
+      }
+      vec3 n2=-nB(p+r1*s),thru;
+      for(int k=0;k<3;k++){
+        vec3 e=refract(r1,n2,1.47+.055*float(k));
+        if(dot(e,e)<.1)e=reflect(r1,n2);
+        thru[k]=env(e)[k];
+      }
+      float pulse=beat(6.)*ss(17.5,19.,T);
+      thru=thru*exp(-s*vec3(1.1,.5,.16))+mix(vec3(1.,.4,.1),vec3(.35,.6,1.),cool)*core*(.3+1.1*pulse);
+      thru+=vec3(.02,.05,.14)*s;
+      c=mix(thru,refl,fr)+tint*.25*pow(1.-abs(dot(rd,n)),3.);
+      // the glowing crust that cracks and fades while cooling
+      float temp=1.-ss(15.2,23.5,T-noise(p*1.7)*2.);
+      if(temp>0.){
+        float w=noise(p*4.+vec3(0,T*.4,0));
+        float cr=exp(-abs(noise(p*5.+w*2.)-.5)*16.);
+        vec3 crust=glow(temp*(.34+.72*cr+.25*w))+vec3(.01,.008,.008)+refl*.08;
+        c=mix(c,crust,ss(0.,.45,temp));
+      }
+    }
+  }
+  // steam burst of the quench
+  float st=hit(QUENCH,.55);
+  if(st>.02){
+    float acc=0.,age=T-QUENCH;
+    for(int j=0;j<24;j++){
+      float tj=1.+float(j)*.22;
+      if(tj>depth)break;
+      vec3 q=ro+rd*tj;
+      float fall=exp(-max(length(q-vec3(0,age*.45,0))-.6-age*.5,0.)*2.4);
+      acc+=max(fbm(q*1.7+vec3(0,-age*2.2,age))-.49,0.)*fall*(1.-acc)*.6;
+    }
+    c=mix(c,vec3(.3,.29,.32)+vec3(.7,.3,.1)*(1.-cool),clamp(acc*st*1.6,0.,.85));
+  }
+  return c;
+}
+
+// ================================================================ lattice ===
+float Zf=-1e3;            // the annealing front: cells beyond it are in place
+float ordered(float z){return ss(-1.5,1.5,Zf-z);}
+vec3 jitter(vec3 id,float J){
+  J*=1.-ordered(2.*id.z);
+  vec3 h=vec3(h31(id),h31(id+31.),h31(id+57.));
+  return (h-.5)*J*.85+sin(T*vec3(7.,9.,8.)+h*40.)*J*.07;
+}
+float mapC(vec3 p,float J,out float bond){
+  vec3 id=floor(p*.5+.5),q=p-2.*id,o=jitter(id,J);
+  vec3 a=abs(q-o);
+  float atom=(a.x+a.y+a.z-.34)*.577;
+  float b=9.;
+  for(int k=0;k<3;k++){
+    vec3 e=vec3(0);
+    e[k]=2.;
+    for(int s=-1;s<2;s+=2){
+      vec3 n=float(s)*e+jitter(id+float(s)*e*.5,J);
+      b=min(b,seg3(q,o,n)-.028);
+      b=min(b,length(q-mix(o,n,.5))-.075);
+    }
+  }
+  bond=b;
+  return min(atom,b);
+}
+vec3 sceneLattice(vec3 ro,vec3 rd,out float depth){
+  // a wave of order rushes at the camera and passes it on the bar at 37.5 s
+  Zf=-3.9+(T-37.5)*9.;
+  float J=1.-.4*ss(32.,37.,T),t=.05,bond,d;
+  vec3 blue=vec3(.2,.5,1.),teal=vec3(.15,.85,.75);
+  tint=mix(blue,teal,ss(37.,38.5,T));
+  vec3 acc=vec3(0);
+  float phase=T/(BT*4.);
+  depth=26.;
+  for(int i=0;i<130;i++){
+    vec3 p=ro+rd*t;
+    d=mapC(p,J,bond);
+    vec3 id=floor(p*.5+.5);
+    float wave=exp(-fract(dot(id,vec3(.11,.07,.19))-phase)*7.);
+    vec3 gc=mix(mix(blue,teal,ordered(2.*id.z))*.6,vec3(1.,.6,.2)*2.6,wave)+vec3(1.,.7,.3)*5.*exp(-abs(2.*id.z-Zf)*.8);
+    acc+=gc*exp(-max(bond,0.)*16.)*.018*exp(-t*.11)*(.55+.45*beat(5.));
+    if(d<.001*t){depth=t;break;}
+    t+=d*.72;
+    if(t>26.)break;
+  }
+  vec3 fog=vec3(.004,.008,.022)+tint*.05*pow(max(-rd.z,0.),6.);
+  vec3 c=fog;
+  if(depth<26.){
+    vec3 p=ro+rd*depth;
+    float x,d0;
+    vec3 n=vec3(0);
+    for(int i=0;i<=TAPS;i++){
+      d0=mapC(p+(i<4?tap(i)*.002:vec3(0)),J,x);
+      if(i<4)n+=tap(i)*d0;
+    }
+    n=normalize(n);
+    vec3 id=floor(p*.5+.5);
+    float wave=exp(-fract(dot(id,vec3(.11,.07,.19))-phase)*7.),fr=pow(1.-clamp(dot(-rd,n),0.,1.),4.);
+    vec3 sky=tint;
+    tint=mix(blue,teal,ordered(2.*id.z));
+    c=env(reflect(rd,n))*(.16+.6*fr)+env(refract(rd,n,.7))*tint*.25;
+    if(x<.002)c+=mix(tint,vec3(1.,.65,.25),wave)*(.25+3.*wave);
+    else c+=vec3(1.,.55,.2)*wave*1.4*(1.-fr)+tint*.06;
+    c+=vec3(1.,.7,.35)*1.8*exp(-abs(2.*id.z-Zf)*.8);
+    tint=sky;
+    c=mix(c,fog,1.-exp(-depth*depth*.0045));
+  }
+  return c+acc;
+}
+
+// ================================================================ finale ====
+// a brilliant cut as a convex polyhedron: every facet is one plane
+vec4 GP[73];
+int NP=0;
+void facet(float azim,float polar,vec2 through){
+  vec3 n=vec3(sin(polar)*cos(azim),cos(polar),sin(polar)*sin(azim));
+  GP[NP++]=vec4(n,dot(n,vec3(through.x*cos(azim),through.y,through.x*sin(azim))));
+}
+void setupGem(){
+  NP=0;
+  facet(0.,0.,vec2(0,.36));                      // table
+  for(int k=0;k<8;k++){
+    float a=float(k)*PI/4.;
+    facet(a,.6,vec2(1,.04));                     // bezels
+    facet(a+PI/8.,.39,vec2(.62,.31));            // stars
+    facet(a,2.43,vec2(1,-.04));                  // pavilion mains
+  }
+  for(int k=0;k<16;k++){
+    float a=(float(k)+.5)*PI/8.;
+    facet(a,.73,vec2(1,.03));                    // upper girdle
+    facet(a,2.40,vec2(1,-.03));                  // lower girdle
+    facet(a,PI/2.,vec2(1,0));                    // girdle
+  }
+}
+mat3 GM;                                         // gem orientation
+float gemSize=1.;
+// nearest entry into the polyhedron (local coordinates), -1 if missed
+float gemEnter(vec3 o,vec3 d,out vec3 n){
+  float t0=-1e9,t1=1e9;
+  for(int i=0;i<73;i++){
+    float den=dot(GP[i].xyz,d),t=(GP[i].w-dot(GP[i].xyz,o))/den;
+    if(den<0.){if(t>t0){t0=t;n=GP[i].xyz;}}
+    else t1=min(t1,t);
+  }
+  return t0<t1&&t0>0.?t0:-1.;
+}
+float gemExit(vec3 o,vec3 d,out vec3 n){
+  float t1=1e9;
+  for(int i=0;i<73;i++){
+    float den=dot(GP[i].xyz,d),t=(GP[i].w-dot(GP[i].xyz,o))/den;
+    if(den>0.&&t<t1){t1=t;n=GP[i].xyz;}
+  }
+  return t1;
+}
+float schlick(float c){return .17+.83*pow(1.-clamp(c,0.,1.),5.);}
+// reflect at the surface, then follow each colour through the stone
+vec3 shadeGem(vec3 p,vec3 d,vec3 n){
+  float f0=schlick(-dot(d,n)),lamps=fire;
+  if(n.y>.99)fire=0.;            // the flat table would mirror one lamp as a blob
+  vec3 c=env(GM*reflect(d,n))*f0;
+  fire=lamps;
+  for(int k=0;k<3;k++){
+    float ior=2.38+.05*float(k),w=1.-f0;
+    vec3 band=vec3(k==0,k==1,k==2);
+    vec3 q=p,r=refract(d,n,1./ior);
+    for(int b=0;b<6&&w>.03;b++){
+      vec3 m;
+      q+=r*gemExit(q,r,m);
+      vec3 o=refract(r,-m,ior);
+      if(dot(o,o)>0.){
+        float f=schlick(dot(o,m));
+        c+=w*(1.-f)*env(GM*o)*band;
+        w*=f;
+      }
+      r=reflect(r,-m);
+    }
+    c+=w*env(GM*r)*band*.3;
+  }
+  return c*mix(vec3(.85,.93,1.),vec3(1.,.9,.72),ss(47.,50.,T));
+}
+float seg2(vec2 p,vec2 a,vec2 b){p-=a;b-=a;return length(p-b*clamp(dot(p,b)/dot(b,b),0.,1.));}
+float bowl(vec2 p){p-=vec2(.02,.43);return p.x>0.?abs(length(p)-.47):min(length(p-vec2(0,.47)),length(p+vec2(0,.47)));}
+float glyph(vec2 p,int k){
+  if(k==0)return min(min(seg2(p,vec2(-.58,-.9),vec2(-.58,.9)),seg2(p,vec2(-.58,.9),vec2(0,-.12))),
+                     min(seg2(p,vec2(0,-.12),vec2(.58,.9)),seg2(p,vec2(.58,.9),vec2(.58,-.9))));
+  if(k==1){vec2 q=abs(p)-vec2(.04,.34);return abs(length(max(q,0.))+min(max(q.x,q.y),0.)-.56);}
+  if(k==4)return min(min(seg2(p,vec2(-.5,-.9),vec2(-.5,.9)),seg2(p,vec2(.5,-.9),vec2(.5,.9))),seg2(p,vec2(-.5,0),vec2(.5,0)));
+  float d=min(seg2(p,vec2(-.45,-.9),vec2(-.45,.9)),seg2(p,vec2(-.45,.9),vec2(.02,.9)));
+  d=min(d,min(bowl(p),seg2(p,vec2(-.45,-.04),vec2(.02,-.04))));
+  return k==2?min(d,seg2(p,vec2(-.02,-.04),vec2(.5,-.9))):d;
+}
+float mapWord(vec3 p){
+  float d=1e3;
+  for(int k=0;k<5;k++){
+    float born=WORD+float(k)*BT,a=ss(born-.1,born+1.1,T);
+    if(a<=0.)continue;
+    vec3 q=p-vec3(float(k-2)*1.78,0,-9.*pow(1.-a,3.));
+    float bs=length(q)-1.45;
+    if(bs>.3){d=min(d,bs);continue;}
+    q.xz*=rot((1.-a)*(1.-a)*1.2);
+    vec2 w=vec2(glyph(q.xy,k)-.15,abs(q.z)-.17);
+    float e=min(max(w.x,w.y),0.)+length(max(w,0.))-.035;
+    e+=(1.-ss(born,born+1.7,T))*(noise(q*9.)-.5)*.16;      // it sharpens as it cools
+    d=min(d,e);
+  }
+  return d;
+}
+vec3 nW(vec3 p){
+  vec3 n=vec3(0);
+  for(int i=0;i<TAPS;i++)n+=tap(i)*mapWord(p+tap(i)*.002);
+  return normalize(n);
+}
+float marchWord(vec3 ro,vec3 rd,int steps){
+  float t=0.;
+  for(int i=0;i<steps;i++){
+    float d=mapWord(ro+rd*t);
+    if(d<.0008*(1.+t))return t;
+    t+=d*.8;
+    if(t>22.)break;
+  }
+  return -1.;
+}
+// hammered gold
+vec3 gold(vec3 p,vec3 rd){
+  vec3 n=nW(p);
+  float fr=pow(1.-clamp(dot(-rd,n),0.,1.),5.);
+  vec3 m=normalize(n+(vec3(noise(p*7.),noise(p*7.+31.),noise(p*7.+67.))-.5)*.22);
+  vec3 F0=vec3(1.,.69,.27),r=reflect(rd,m);
+  vec3 c=env(r)*mix(F0,vec3(1),fr)+F0*(.04+.16*max(dot(n,normalize(vec3(.4,.8,.5))),0.));
+  c+=F0*2.5*pow(max(dot(r,normalize(vec3(-.3,.5,.8))),0.),40.);
+  // a glint that travels across the word every other bar
+  float sweep=mod(T-WORD,BAR*2.)*7.-9.;
+  return c+vec3(1.,.9,.7)*exp(-pow(p.x+p.y*.5-sweep,2.)*12.)*.4*step(WORD+3.,T);
+}
+// trace the diamond or the word; returns distance (-1: nothing) and colour
+float object(vec3 ro,vec3 rd,int steps,out vec3 c){
+  float tg=-1.,tw=-1.;
+  vec3 n,o,d;
+  if(T<50.15){
+    o=transpose(GM)*(ro-vec3(0,.12,0))/gemSize;
+    d=transpose(GM)*rd;
+    tg=gemEnter(o,d,n)*gemSize;
+  }
+  if(T>WORD-.1)tw=marchWord(ro,rd,steps);
+  if(tg>0.&&(tw<0.||tg<tw)){c=shadeGem(o+d*tg/gemSize,d,n);return tg;}
+  if(tw>0.)c=gold(ro+rd*tw,rd);
+  return tw;
+}
+vec3 sceneFinale(vec3 ro,vec3 rd,out float depth){
+  tint=mix(vec3(.25,.45,1.),vec3(1.,.55,.22),ss(48.,52.,T));
+  fire=1.-ss(49.5,52.,T);
+  setupGem();
+  GM=mat3(1);
+  GM[0].xz=vec2(cos(T*.42),sin(T*.42));
+  GM[2].xz=vec2(-sin(T*.42),cos(T*.42));
+  float tl=.42+.12*sin(T*.7);
+  GM=mat3(vec3(1,0,0),vec3(0,cos(tl),sin(tl)),vec3(0,-sin(tl),cos(tl)))*GM;
+  gemSize=1.35*ss(44.8,46.6,T)*(1.+.02*beat(6.)+.6*ss(49.3,50.15,T));
+  float a=max(dot(rd,normalize(vec3(0,.12,-1))),0.);
+  vec3 bg=vec3(.003,.004,.009)+tint*(.07*pow(a,8.)+.15*pow(a,90.));
+  bg+=tint*.03*ss(.5,.85,fbm(rd*4.+vec3(T*.05,0,0)));
+  // crystal dust, blown outwards when the diamond shatters into the word
+  for(int i=0;i<170;i++){
+    uint s=uint(i)*13u+77u;
+    float age=max(T-49.9,0.);
+    vec3 dir=normalize(vec3(hf(s),hf(s+1u),hf(s+2u))-.5);
+    vec3 q=T<49.9?dir*(2.2+hf(s+3u)*2.5):dir*(.6+(3.+hf(s+3u)*5.)*(1.-exp(-age*1.6)));
+    q.xz*=rot(T*.07);
+    q-=ro;
+    float pr=dot(q,rd);
+    if(pr>0.){float ds=length(q-rd*pr)/pr;bg+=(tint+.6)*exp(-ds*ds*6.e5)*(.35+.65*pow(.5+.5*sin(T*3.+float(i)*2.4),8.)*3.);}
+  }
+  depth=22.;
+  vec3 c=bg,oc,p=vec3(0),r=vec3(0,0,1);
+  float tf=0.;
+  // pass 0: the view ray; pass 1: its reflection in a black mirror floor
+  for(int pass=0;pass<2;pass++){
+    float t=object(pass==0?ro:p+r*.01,pass==0?rd:r,pass==0?110:60,oc);
+    if(pass==0){
+      if(t>0.){depth=t;c=oc;}
+      if(rd.y>=-.01)break;
+      tf=(-1.17-ro.y)/rd.y;
+      if(tf<=0.||tf>=depth)break;
+      p=ro+rd*tf;
+      vec2 g=vec2(0);                                  // a ripple for every note
+      for(int j=0;j<10;j++){
+        float born=(floor(T/(BT*.5))-float(j))*BT*.5;
+        if(born<WORD)continue;
+        uint s=uint(born/(BT*.5))*17u;
+        vec2 dv=p.xz-vec2((hf(s)-.5)*9.,(hf(s+1u)-.3)*3.);
+        float q=length(dv),x=q-(T-born)*1.7;
+        g+=dv/max(q,.01)*sin(x*26.)*exp(-x*x*18.-(T-born)*1.6)*.07;
+      }
+      r=reflect(rd,normalize(vec3(g.x,1,g.y)));
+    }else{
+      oc=mix(env(r)*.1,oc,t<0.?0.:exp(-max(p.y+r.y*t+1.1,0.)*.85));
+      float fr=.12+.88*pow(1.-clamp(-rd.y,0.,1.),4.);
+      vec3 fc=oc*fr*.75+tint*.012*exp(-dot(p.xz,p.xz)*.03);
+      c=mix(bg,mix(fc,bg,ss(9.,20.,tf)),ss(45.,47.,T));
+      depth=tf;
+    }
+  }
+  return c;
+}
+
+// ================================================================ camera ====
+vec3 render(vec2 uv,out float depth,out float focus){
+  vec3 ro,ta;
+  float roll=0.,fl=1.6;
+  depth=30.;
+  if(T<QUENCH){
+    ro=vec3(sin(T*.19)*.5,1.75-.45*ss(0.,14.,T),2.6-T*.27);
+    ta=mix(vec3(0,-.2,-4.),vec3(0,.55,-5.5),ss(7.,14.,T));
+    focus=4.;
+    return sceneMelt(ro,look(ro,ta,sin(T*.11)*.05)*normalize(vec3(uv,fl)));
+  }
+  if(T<DIVE){
+    float a=.6+(T-15.)*.17,dive=ss(28.4,30.,T);
+    float r=(5.2-1.5*ss(15.,27.,T))*(1.-.55*dive*dive);
+    ro=vec3(sin(a)*r,(.9*sin(T*.23)-.2)*(1.-dive),cos(a)*r);
+    ro+=sin(T*vec3(71.,83.,97.))*.05*hit(QUENCH,3.);
+    focus=r-1.;
+    return sceneCrystal(ro,look(ro,vec3(0),dive*1.5)*normalize(vec3(uv,fl)),depth);
+  }
+  if(T<ANNEALED){
+    float t=T-30.,loose=1.-ss(38.,41.5,T);
+    ro=vec3(1.+sin(T*.31)*.16*loose,1.+cos(T*.23)*.16*loose,7.-t*1.45-hit(DIVE,1.5)*-2.);
+    ta=ro+vec3(sin(t*.29)*.55*loose,sin(t*.21)*.4*loose,-1);
+    roll=t*.07+sin(T*.13)*.3;
+    focus=3.5;
+    return sceneLattice(ro,look(ro,ta,roll)*normalize(vec3(uv,.95+.3*loose)),depth);
+  }
+  float w=ss(48.8,51.5,T);
+  float a=mix(0.,.34*sin((T-WORD)*.23-.5),w);
+  float r=mix(5.6-.7*ss(45.,49.,T),11.7-1.*ss(52.,61.,T),w);
+  ro=vec3(sin(a)*r,mix(.5,.35+.3*sin(T*.17),w),cos(a)*r);
+  ta=vec3(0,-.42*w,0);
+  focus=r;
+  return sceneFinale(ro,look(ro,ta,0.)*normalize(vec3(uv,mix(1.6,1.85,w))),depth);
+}
+void main(){
+  ivec2 px=ivec2(gl_GlobalInvocationID.xy);
+  if(px.x>=1920||px.y>=1080)return;
+  float depth,focus;
+  uint s=hu(uint(px.x+px.y*1920)+uint(T*60.)*2073600u);
+  vec2 jit=vec2(hf(s),hf(s+1u))-.5;
+  vec3 c=vec3(0);
+  float dm=1e3;
+  for(int i=0;i<2;i++){
+    vec2 uv=(vec2(px)+.5+(i==0?jit*.5-.25:jit*.5+.25)-vec2(960,540))/1080.;
+    c+=render(uv,depth,focus)*.5;
+    dm=min(dm,depth);
+  }
+  // circle of confusion, in pixels
+  float coc=clamp(abs(dm-focus)/(dm+.3)*(T>=DIVE&&T<ANNEALED?13.:7.),0.,9.);
+  col[px.y*1920+px.x]=vec4(c,coc);
+}
